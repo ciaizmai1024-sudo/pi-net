@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"pinet/internal/network"
+	"pinet/internal/web"
 )
 
 func NewHandler() http.Handler { return NewHandlerWithProviders(nil, slog.Default()) }
@@ -18,6 +19,7 @@ func NewHandlerWithProviders(interfaces network.InterfaceProvider, logger *slog.
 		logger = slog.Default()
 	}
 	mux := http.NewServeMux()
+	mux.Handle("GET /", web.Handler())
 	if interfaces != nil {
 		mux.HandleFunc("GET /api/interfaces", interfacesHandler(interfaces, logger))
 	}
