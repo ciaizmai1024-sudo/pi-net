@@ -11,12 +11,16 @@ type NetworkInterface = { name: string; index: number; mtu: number; up: boolean;
 const result = ref('正在检查本机 API…')
 const dashboard = ref<Dashboard | null>(null)
 const interfaces = ref<NetworkInterface[]>([])
+const rates = ref<Record<string, { rx: number; tx: number }>>({})
 const error = ref('')
 const connected = ref(false)
 const labels: Record<string, string> = { system: '系统状态', interfaces: '网络接口', clients: 'AP 客户端', traffic: '流量统计', connections: '连接监控', dns: 'DNS 事件', firewall: '防火墙', proxy: '代理', capture: '数据包抓取' }
 function stateLabel(state: string) { return ({ unavailable: '未接入', read_only_not_connected: '未连接', not_configured: '未配置', not_implemented: '未实现' } as Record<string, string>)[state] ?? state }
 let events: EventSource | undefined
 let controller: AbortController | undefined
+let poller: ReturnType<typeof setInterval> | undefined
+let previousAt = 0
+let previousCounters: Record<string, { rx: number; tx: number }> = {}
 
 async function refresh() {
   controller?.abort()
@@ -29,8 +33,22 @@ async function refresh() {
     ])
     if (!response.ok) throw new Error(`Dashboard HTTP ${response.status}`)
     dashboard.value = await response.json() as Dashboard
-    if (interfaceResponse.ok) interfaces.value = await interfaceResponse.json() as NetworkInterface[]
-    else interfaces.value = []
+    if (interfaceResponse.ok) {
+      const next = await interfaceResponse.json() as NetworkInterface[]
+      const now = Date.now()
+      const elapsed = (now - previousAt) / 1000
+      const nextRates: Record<string, { rx: number; tx: number }> = {}
+      if (previousAt && elapsed > 0) for (const item of next) {
+        const previous = previousCounters[item.name]
+        if (previous && item.rx_bytes >= previous.rx && item.tx_bytes >= previous.tx) {
+          nextRates[item.name] = { rx: (item.rx_bytes - previous.rx) / elapsed, tx: (item.tx_bytes - previous.tx) / elapsed }
+        }
+      }
+      rates.value = nextRates
+      previousCounters = Object.fromEntries(next.map(item => [item.name, { rx: item.rx_bytes, tx: item.tx_bytes }]))
+      previousAt = now
+      interfaces.value = next
+    } else interfaces.value = []
     result.value = 'API 可访问'
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') return
@@ -38,9 +56,13 @@ async function refresh() {
     result.value = '无法连接 API'
     dashboard.value = null
     interfaces.value = []
+    rates.value = {}
+    previousAt = 0
+    previousCounters = {}
   }
 }
 
+function rate(name: string, direction: 'rx' | 'tx') { const sample = rates.value[name]; return sample ? `${bytes(sample[direction])}/s` : '采样中' }
 function bytes(value: number) { const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let size = value; let unit = 0; while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ } return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}` }
 
 onMounted(() => {
@@ -48,8 +70,9 @@ onMounted(() => {
   events = new EventSource('/api/events')
   events.addEventListener('health', () => { connected.value = true })
   events.onerror = () => { connected.value = false }
+  poller = setInterval(() => { void refresh() }, 5000)
 })
-onUnmounted(() => { controller?.abort(); events?.close() })
+onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInterval(poller) })
 </script>
 
 <template>
@@ -65,8 +88,8 @@ onUnmounted(() => { controller?.abort(); events?.close() })
     </section>
     <section v-if="interfaces.length" class="panel interfaces">
       <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>
-      <div class="table-wrap"><table><thead><tr><th>接口</th><th>状态</th><th>地址</th><th>接收</th><th>发送</th></tr></thead><tbody>
-        <tr v-for="item in interfaces" :key="item.index"><td><code>{{ item.name }}</code></td><td>{{ item.up ? 'UP' : 'DOWN' }}</td><td>{{ item.addresses?.join(' · ') || '—' }}</td><td>{{ bytes(item.rx_bytes) }}</td><td>{{ bytes(item.tx_bytes) }}</td></tr>
+      <div class="table-wrap"><table><thead><tr><th>接口</th><th>状态</th><th>地址</th><th>接收累计</th><th>发送累计</th><th>接收速率</th><th>发送速率</th></tr></thead><tbody>
+        <tr v-for="item in interfaces" :key="item.index"><td><code>{{ item.name }}</code></td><td>{{ item.up ? 'UP' : 'DOWN' }}</td><td>{{ item.addresses?.join(' · ') || '—' }}</td><td>{{ bytes(item.rx_bytes) }}</td><td>{{ bytes(item.tx_bytes) }}</td><td>{{ rate(item.name, 'rx') }}</td><td>{{ rate(item.name, 'tx') }}</td></tr>
       </tbody></table></div>
     </section>
     <footer>PiNet · 本机开发模式 · 未授权用于生产网络</footer>
