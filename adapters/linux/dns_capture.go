@@ -32,6 +32,13 @@ type DNSCapture struct {
 func NewDNSCapture(iface string, capacity int) *DNSCapture {
 	return &DNSCapture{ring: dns.NewRing(capacity), Interface: iface}
 }
+func (c *DNSCapture) DomainFor(clientIP, destinationIP string, now time.Time) (string, bool) {
+	if !c.Available() {
+		return "", false
+	}
+	return c.ring.DomainFor(clientIP, destinationIP, now)
+}
+
 func (c *DNSCapture) Available() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -107,7 +114,7 @@ func (c *DNSCapture) Run(ctx context.Context) (returnErr error) {
 		if !message.Response {
 			c.ring.Record(message.Query)
 		} else {
-			c.ring.RecordResponse(message.Query.ID, message.Query.ClientIP, message.Query.ClientPort, message.Query.ResolverIP, message.RCode, message.Answers, message.Query.Timestamp)
+			c.ring.RecordResponse(message.Query.ID, message.Query.ClientIP, message.Query.ClientPort, message.Query.ResolverIP, message.RCode, message.Answers, message.ResolvedIPs, message.Query.Timestamp)
 		}
 	}
 }
@@ -196,10 +203,37 @@ func dnsTypeName(qtype dnsmessage.Type) string {
 }
 
 type DNSMessage struct {
-	Query    dns.Query
-	Response bool
-	RCode    string
-	Answers  int
+	Query       dns.Query
+	Response    bool
+	RCode       string
+	Answers     int
+	ResolvedIPs []dns.AnswerIP
+}
+
+func parseDNSAnswerIPs(parser *dnsmessage.Parser, isResponse bool, questionCount uint16) []dns.AnswerIP {
+	if !isResponse || questionCount == 0 {
+		return nil
+	}
+	records := make([]dns.AnswerIP, 0)
+	for i := 0; i < 64; i++ {
+		record, err := parser.Answer()
+		if err != nil {
+			break
+		}
+		switch body := record.Body.(type) {
+		case *dnsmessage.AResource:
+			addr := netip.AddrFrom4(body.A)
+			if !addr.IsUnspecified() && !addr.IsMulticast() {
+				records = append(records, dns.AnswerIP{IP: addr.String(), TTL: record.Header.TTL})
+			}
+		case *dnsmessage.AAAAResource:
+			addr := netip.AddrFrom16(body.AAAA)
+			if !addr.IsUnspecified() && !addr.IsMulticast() {
+				records = append(records, dns.AnswerIP{IP: addr.String(), TTL: record.Header.TTL})
+			}
+		}
+	}
+	return records
 }
 
 func ParseDNSQuery(frame []byte, observed time.Time) (dns.Query, bool) {
@@ -302,6 +336,9 @@ func ParseDNSMessage(frame []byte, observed time.Time) (DNSMessage, bool) {
 	if len(name) > 253 {
 		return DNSMessage{}, false
 	}
+	if isResponse {
+		_ = parser.SkipAllQuestions()
+	}
 	clientIP, resolverIP := src.String(), dst.String()
 	clientPort := srcPort
 	clientMAC := ethernetSource
@@ -311,5 +348,6 @@ func ParseDNSMessage(frame []byte, observed time.Time) (DNSMessage, bool) {
 		clientMAC = ethernetDestination
 	}
 	query := dns.Query{Timestamp: observed, ClientMAC: clientMAC, ClientIP: clientIP, ResolverIP: resolverIP, Domain: name, Type: qtype, ID: header.ID, ClientPort: clientPort}
-	return DNSMessage{Query: query, Response: isResponse, RCode: dnsResponseCode(header.RCode), Answers: int(binary.BigEndian.Uint16(packet[6:8]))}, true
+	resolved := parseDNSAnswerIPs(&parser, isResponse, questionCount)
+	return DNSMessage{Query: query, Response: isResponse, RCode: dnsResponseCode(header.RCode), Answers: int(binary.BigEndian.Uint16(packet[6:8])), ResolvedIPs: resolved}, true
 }

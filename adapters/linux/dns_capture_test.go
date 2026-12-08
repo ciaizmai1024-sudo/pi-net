@@ -173,6 +173,61 @@ func makeDNSResponseFrame(t *testing.T, ipv6 bool) []byte {
 	binary.BigEndian.PutUint16(frame[udpOffset+2:udpOffset+4], 53000)
 	return frame
 }
+func makeDNSAnswerResponseFrame(t *testing.T, ipv6 bool) []byte {
+	t.Helper()
+	name, err := dnsmessage.NewName("example.org.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 42, Response: true, RecursionDesired: true})
+	if err := builder.StartQuestions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.StartAnswers(); err != nil {
+		t.Fatal(err)
+	}
+	if ipv6 {
+		if err := builder.AAAAResource(dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9}}); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := builder.AResource(dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{203, 0, 113, 9}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, err := builder.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := makeDNSResponseFrame(t, ipv6)
+	payloadOffset := 42
+	if ipv6 {
+		payloadOffset = 62
+	}
+	frame = append(frame[:payloadOffset], payload...)
+	if ipv6 {
+		binary.BigEndian.PutUint16(frame[18:20], uint16(8+len(payload)))
+		binary.BigEndian.PutUint16(frame[58:60], uint16(8+len(payload)))
+	} else {
+		binary.BigEndian.PutUint16(frame[16:18], uint16(20+8+len(payload)))
+		binary.BigEndian.PutUint16(frame[38:40], uint16(8+len(payload)))
+	}
+	return frame
+}
+func TestParseDNSResponsesExtractOnlyAddressMetadata(t *testing.T) {
+	for _, test := range []struct {
+		ipv6 bool
+		ip   string
+	}{{false, "203.0.113.9"}, {true, "2001:db8::9"}} {
+		message, ok := ParseDNSMessage(makeDNSAnswerResponseFrame(t, test.ipv6), time.Now())
+		if !ok || len(message.ResolvedIPs) != 1 || message.ResolvedIPs[0].IP != test.ip || message.ResolvedIPs[0].TTL != 60 {
+			t.Fatalf("%+v ok=%v", message, ok)
+		}
+	}
+}
 func TestParseDNSResponses(t *testing.T) {
 	for _, ipv6 := range []bool{false, true} {
 		message, ok := ParseDNSMessage(makeDNSResponseFrame(t, ipv6), time.Now())

@@ -55,7 +55,7 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 		mux.HandleFunc("GET /api/clients", clientsHandler(apClients, logger))
 	}
 	if activeConnections != nil {
-		mux.HandleFunc("GET /api/connections", connectionsHandler(activeConnections, logger))
+		mux.HandleFunc("GET /api/connections", connectionsHandler(activeConnections, queries, logger))
 	}
 	if queries != nil {
 		mux.HandleFunc("GET /api/dns/queries", dnsQueriesHandler(queries, logger))
