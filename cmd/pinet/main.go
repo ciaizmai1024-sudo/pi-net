@@ -46,9 +46,10 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		defer store.Close()
 		logger.Info("SQLite settings store initialized")
 	}
-	var apClients *linux.HostapdClientProvider
+	var apClients *linux.DHCPLeaseClientProvider
 	if cfg.HostapdControlDir != "" {
-		apClients = &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
+		stations := &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
+		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile}
 	}
 	server := &http.Server{
 		Handler:           api.RestrictCIDRs(api.NewHandlerWithTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, logger), cfg.AllowedCIDRs),

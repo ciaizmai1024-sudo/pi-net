@@ -19,6 +19,7 @@ type Config struct {
 	HostapdControlDir string
 	APInterface       string
 	HostapdCLI        string
+	DHCPLeaseFile     string
 }
 
 type listFlag []string
@@ -36,6 +37,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.HostapdControlDir, "hostapd-control-dir", "", "hostapd control socket directory; enables AP client inventory")
 	fs.StringVar(&c.APInterface, "ap-interface", "", "AP interface name required with -hostapd-control-dir")
 	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
+	fs.StringVar(&c.DHCPLeaseFile, "dhcp-lease-file", "", "optional dnsmasq IPv4 lease file to enrich online AP clients")
 	fs.Var(&addresses, "listen-address", "listen on this exact IP (repeatable; default 127.0.0.1)")
 	fs.Var(&cidrs, "allow-cidr", "allow client source addresses in this CIDR (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -72,6 +74,12 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 	if (c.HostapdControlDir == "") != (c.APInterface == "") {
 		return Config{}, errors.New("-hostapd-control-dir and -ap-interface must be set together")
+	}
+	if c.DHCPLeaseFile != "" && c.HostapdControlDir == "" {
+		return Config{}, errors.New("-dhcp-lease-file requires AP hostapd configuration")
+	}
+	if c.DHCPLeaseFile != "" && !strings.HasPrefix(c.DHCPLeaseFile, "/") {
+		return Config{}, errors.New("DHCP lease file path must be absolute")
 	}
 	if c.HostapdControlDir != "" && !strings.HasPrefix(c.HostapdControlDir, "/") {
 		return Config{}, errors.New("hostapd control directory must be absolute")

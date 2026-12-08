@@ -7,7 +7,7 @@ type Dashboard = {
   capabilities: Record<string, string>
 }
 type NetworkInterface = { name: string; index: number; mtu: number; up: boolean; loopback: boolean; hardware_address?: string; addresses?: string[]; rx_bytes: number; tx_bytes: number }
-type APClient = { mac: string; rssi_dbm?: number; connected_seconds?: number; rx_bytes?: number; tx_bytes?: number }
+type APClient = { mac: string; ipv4?: string; hostname?: string; rssi_dbm?: number; connected_seconds?: number; rx_bytes?: number; tx_bytes?: number }
 type SystemSnapshot = { hostname: string; os: string; architecture: string; cpus: number; cpu_counters: Record<string, number>; memory_total_bytes: number; memory_available_bytes: number; disk_total_bytes: number; disk_available_bytes: number; cpu_temperature_c: number | null; core_voltage_v: number | null; power_voltage_nominal_v: number | null; under_voltage_now: boolean | null; under_voltage_occurred: boolean | null }
 
 const result = ref('正在检查本机 API…')
@@ -133,10 +133,10 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
       <div class="capabilities"><article><span>内存已用</span><strong>{{ bytes(system.memory_total_bytes-system.memory_available_bytes) }} / {{ bytes(system.memory_total_bytes) }} · {{ percent(system.memory_total_bytes-system.memory_available_bytes,system.memory_total_bytes) }}</strong></article><article><span>根分区已用</span><strong>{{ bytes(system.disk_total_bytes-system.disk_available_bytes) }} / {{ bytes(system.disk_total_bytes) }} · {{ percent(system.disk_total_bytes-system.disk_available_bytes,system.disk_total_bytes) }}</strong></article></div>
     </section>
     <section v-if="dashboard?.capabilities.clients === 'available'" class="panel clients-panel">
-      <div class="panel-title"><div><h2>AP 在线客户端</h2><p>来自 hostapd 当前关联列表；MAC/RSSI 为直接观测，不代表 DHCP 或 IP 映射。</p></div><span class="client-count">{{ apClients.length }} 台</span></div>
+      <div class="panel-title"><div><h2>AP 在线客户端</h2><p>在线状态/MAC/RSSI 来自 hostapd；IPv4/主机名仅在活动 DHCP 租约按 MAC 匹配时显示。</p></div><span class="client-count">{{ apClients.length }} 台</span></div>
       <p v-if="clientInventoryError" class="footnote">AP 客户端数据暂不可用。</p>
       <p v-else-if="!apClients.length" class="footnote">当前没有关联客户端。</p>
-      <div v-else class="table-wrap"><table><thead><tr><th>MAC</th><th>信号</th><th>在线时长</th><th>接收累计</th><th>发送累计</th></tr></thead><tbody><tr v-for="client in apClients" :key="client.mac"><td><code>{{ client.mac }}</code></td><td><div class="signal-cell"><span>{{ client.rssi_dbm === undefined ? '—' : `${client.rssi_dbm} dBm` }}</span><i><b :style="{width: clientSignal(client.rssi_dbm)}"></b></i></div></td><td>{{ duration(client.connected_seconds) }}</td><td>{{ client.rx_bytes === undefined ? '—' : bytes(client.rx_bytes) }}</td><td>{{ client.tx_bytes === undefined ? '—' : bytes(client.tx_bytes) }}</td></tr></tbody></table></div>
+      <div v-else class="table-wrap"><table><thead><tr><th>设备</th><th>MAC</th><th>IPv4</th><th>信号</th><th>在线时长</th><th>接收累计</th><th>发送累计</th></tr></thead><tbody><tr v-for="client in apClients" :key="client.mac"><td>{{ client.hostname || '—' }}</td><td><code>{{ client.mac }}</code></td><td>{{ client.ipv4 || '—' }}</td><td><div class="signal-cell"><span>{{ client.rssi_dbm === undefined ? '—' : `${client.rssi_dbm} dBm` }}</span><i><b :style="{width: clientSignal(client.rssi_dbm)}"></b></i></div></td><td>{{ duration(client.connected_seconds) }}</td><td>{{ client.rx_bytes === undefined ? '—' : bytes(client.rx_bytes) }}</td><td>{{ client.tx_bytes === undefined ? '—' : bytes(client.tx_bytes) }}</td></tr></tbody></table></div>
     </section>
     <section v-if="interfaces.length" class="panel interfaces">
       <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>
