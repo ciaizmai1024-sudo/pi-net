@@ -1,0 +1,17 @@
+# 架构与适配边界（初稿）
+
+控制平面负责认证授权、API、规则、配置、审计和可视化；数据平面负责采集与受控执行。核心定义领域模型和能力接口，系统访问只通过 adapter；不在业务代码中执行 shell。Provider 包括 Network、Interface、Client、Traffic、Connection、Capture、DNS、Firewall、Proxy、MITM、Service、Config、Storage。接口按实际用例逐步定义，避免提前冻结无法验证的抽象。能力发现明确区分不支持、权限不足和未知。
+
+SQLite 作为本地存储，版本化迁移；存储接口隔离后续远程集中存储，远程协议、同步和一致性尚待设计。Vue 3 + TypeScript 独立前端；开发期 API 仅本机。认证、授权、CSRF、TLS 和可信网络边界完成前不得远程部署。
+
+抓包通过独立 adapter，优先 libpcap；隔离 CGO 和平台依赖、限制任务及磁盘配额。Hysteria2 先只读发现现有实例，不安装第二套。MITM 为外部 mitmproxy 可选 adapter，仅明确授权，默认不保存正文并脱敏。流量数据标记实际观察、关联推断或未知，不能声称解密不可见内容。
+
+防火墙计划使用独立 `inet pinet` 表，需与现有 hooks、fw4 共存；变更须预检、原子事务、验证、超时回滚和审计，具体实现须以环境审计验证。规则引擎统一裁决，不同执行后端不得各自定义冲突优先级。
+
+## 平台
+
+- Debian：Linux 网络接口、systemd、hostapd、dnsmasq、nftables、conntrack adapters。
+- OpenWrt/ImmortalWRT：netifd、UCI、ubus、procd、fw4/nftables adapters；不能假设 systemd 或 Debian 路径，也不能绕过 fw4 生命周期。
+- 核心、API、规则、前端和模型不依赖具体系统服务。ARM64、ARMv7、AMD64 及低内存约束需分别验证；libpcap 可选构建，不妨碍纯 Go 核心。
+
+当前仅有本地健康检查和 UI 骨架，以上是设计，不是已完成能力。目标目录按功能逐步引入 `cmd/`、`internal/`、`adapters/`、`frontend/`、`deployments/`、`tests/` 与 `docs/`。
