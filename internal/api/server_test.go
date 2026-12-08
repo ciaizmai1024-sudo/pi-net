@@ -27,6 +27,35 @@ func TestHealthEvents(t *testing.T) {
 	}
 }
 
+func TestEventStreamLimit(t *testing.T) {
+	srv := httptest.NewServer(NewHandler())
+	defer srv.Close()
+	var streams []*http.Response
+	defer func() {
+		for _, response := range streams {
+			response.Body.Close()
+		}
+	}()
+	for i := 0; i < 32; i++ {
+		response, err := srv.Client().Get(srv.URL + "/api/events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams = append(streams, response)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("stream %d: %d", i, response.StatusCode)
+		}
+	}
+	response, err := srv.Client().Get(srv.URL + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("got %d", response.StatusCode)
+	}
+}
+
 func TestHealthRejectsMutation(t *testing.T) {
 	w := httptest.NewRecorder()
 	NewHandler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/health", nil))

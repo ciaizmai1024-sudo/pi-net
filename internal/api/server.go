@@ -15,7 +15,17 @@ func NewHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "pinet"})
 	})
-	mux.HandleFunc("GET /api/events", healthEvents)
+	// Bound concurrent long-lived streams to limit local resource consumption.
+	streams := make(chan struct{}, 32)
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case streams <- struct{}{}:
+			defer func() { <-streams }()
+			healthEvents(w, r)
+		default:
+			http.Error(w, "too many event streams", http.StatusServiceUnavailable)
+		}
+	})
 	return mux
 }
 
