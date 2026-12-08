@@ -17,6 +17,8 @@ import (
 	"pinet/adapters/sqlite"
 	"pinet/internal/api"
 	"pinet/internal/config"
+	"pinet/internal/storage"
+	"pinet/internal/telemetry"
 )
 
 func main() {
@@ -38,13 +40,18 @@ func main() {
 }
 
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	var store *sqlite.Store
+	var metricStore storage.Metrics
 	if cfg.DatabasePath != "" {
-		store, err := sqlite.Open(ctx, cfg.DatabasePath)
+		var err error
+		store, err = sqlite.Open(ctx, cfg.DatabasePath)
 		if err != nil {
 			return fmt.Errorf("open settings database: %w", err)
 		}
 		defer store.Close()
+		metricStore = store
 		logger.Info("SQLite settings store initialized")
+		go (telemetry.Sampler{Provider: linux.SystemProvider{}, Store: store, Interval: time.Minute, Logger: logger}).Run(ctx)
 	}
 	var apClients *linux.DHCPLeaseClientProvider
 	var activeConnections *linux.ConntrackProvider
@@ -58,7 +65,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithAllTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, logger), cfg.AllowedCIDRs),
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithHistory(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, logger), cfg.AllowedCIDRs),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}

@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 type Store struct{ db *sql.DB }
 
@@ -69,12 +69,35 @@ func (s *Store) migrate(ctx context.Context) error {
 	if version > schemaVersion {
 		return fmt.Errorf("sqlite schema version %d is newer than supported %d", version, schemaVersion)
 	}
-	if version == 0 {
+	if version < 1 {
 		if _, err = tx.ExecContext(ctx, `CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)`); err != nil {
 			return fmt.Errorf("migration 1: %w", err)
 		}
 		if _, err = tx.ExecContext(ctx, `PRAGMA user_version = 1`); err != nil {
-			return fmt.Errorf("set schema version: %w", err)
+			return fmt.Errorf("set schema version 1: %w", err)
+		}
+		version = 1
+	}
+	if version < 2 {
+		if _, err = tx.ExecContext(ctx, `CREATE TABLE metric_samples (
+			sampled_at INTEGER PRIMARY KEY NOT NULL,
+			cpu_usage REAL,
+			memory_total INTEGER NOT NULL,
+			memory_available INTEGER NOT NULL,
+			disk_total INTEGER NOT NULL,
+			disk_available INTEGER NOT NULL,
+			cpu_temperature REAL,
+			core_voltage REAL,
+			power_voltage_nominal REAL,
+			under_voltage INTEGER
+		)`); err != nil {
+			return fmt.Errorf("migration 2: %w", err)
+		}
+		if _, err = tx.ExecContext(ctx, `CREATE INDEX metric_samples_sampled_at ON metric_samples(sampled_at)`); err != nil {
+			return fmt.Errorf("migration 2 index: %w", err)
+		}
+		if _, err = tx.ExecContext(ctx, `PRAGMA user_version = 2`); err != nil {
+			return fmt.Errorf("set schema version 2: %w", err)
 		}
 	}
 	if err = tx.Commit(); err != nil {

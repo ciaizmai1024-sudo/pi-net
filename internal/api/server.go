@@ -12,6 +12,7 @@ import (
 	"pinet/internal/connections"
 	"pinet/internal/dns"
 	"pinet/internal/network"
+	"pinet/internal/storage"
 	"pinet/internal/system"
 	"pinet/internal/web"
 )
@@ -35,6 +36,10 @@ func NewHandlerWithFullTelemetry(host system.Provider, interfaces network.Interf
 }
 
 func NewHandlerWithAllTelemetry(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, logger *slog.Logger) http.Handler {
+	return NewHandlerWithHistory(host, interfaces, apClients, activeConnections, queries, nil, logger)
+}
+
+func NewHandlerWithHistory(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, history storage.Metrics, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -55,6 +60,9 @@ func NewHandlerWithAllTelemetry(host system.Provider, interfaces network.Interfa
 	if queries != nil {
 		mux.HandleFunc("GET /api/dns/queries", dnsQueriesHandler(queries, logger))
 	}
+	if history != nil {
+		mux.HandleFunc("GET /api/history", historyHandler(history, logger))
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -62,7 +70,7 @@ func NewHandlerWithAllTelemetry(host system.Provider, interfaces network.Interfa
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
-	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries != nil))
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries != nil, history != nil))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:
