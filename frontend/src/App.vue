@@ -15,6 +15,7 @@ const dashboard = ref<Dashboard | null>(null)
 const interfaces = ref<NetworkInterface[]>([])
 const system = ref<SystemSnapshot | null>(null)
 const apClients = ref<APClient[]>([])
+const clientRates = ref<Record<string,{rx:number;tx:number}>>({})
 const clientInventoryError = ref(false)
 const cpuUsage = ref<number | null>(null)
 const rates = ref<Record<string, { rx: number; tx: number }>>({})
@@ -28,6 +29,8 @@ let poller: ReturnType<typeof setInterval> | undefined
 let previousAt = 0
 let previousCounters: Record<string, { rx: number; tx: number }> = {}
 let previousCPU: Record<string, number> | undefined
+let previousClientAt = 0
+let previousClientCounters: Record<string,{rx:number;tx:number}> = {}
 
 async function refresh() {
   controller?.abort()
@@ -58,8 +61,18 @@ async function refresh() {
       previousAt = now
       interfaces.value = next
     } else interfaces.value = []
-    if (clientResponse.ok) { apClients.value = await clientResponse.json() as APClient[]; clientInventoryError.value = false }
-    else { apClients.value = []; clientInventoryError.value = true }
+    if (clientResponse.ok) {
+      const next = await clientResponse.json() as APClient[]
+      const now = Date.now(), elapsed = (now-previousClientAt)/1000
+      const nextRates: Record<string,{rx:number;tx:number}> = {}
+      if(previousClientAt&&elapsed>0)for(const client of next){
+        const previous=previousClientCounters[client.mac]
+        if(previous&&client.rx_bytes!==undefined&&client.tx_bytes!==undefined&&client.rx_bytes>=previous.rx&&client.tx_bytes>=previous.tx)nextRates[client.mac]={rx:(client.rx_bytes-previous.rx)/elapsed,tx:(client.tx_bytes-previous.tx)/elapsed}
+      }
+      clientRates.value=nextRates
+      previousClientCounters=Object.fromEntries(next.filter(c=>c.rx_bytes!==undefined&&c.tx_bytes!==undefined).map(c=>[c.mac,{rx:c.rx_bytes!,tx:c.tx_bytes!}]))
+      previousClientAt=now;apClients.value=next;clientInventoryError.value=false
+    } else { apClients.value=[]; clientRates.value={}; previousClientAt=0; previousClientCounters={}; clientInventoryError.value=true }
     if (systemResponse.ok) {
       const next = await systemResponse.json() as SystemSnapshot
       if (previousCPU) {
@@ -83,6 +96,9 @@ async function refresh() {
     rates.value = {}
     system.value = null
     apClients.value = []
+    clientRates.value = {}
+    previousClientAt = 0
+    previousClientCounters = {}
     clientInventoryError.value = true
     cpuUsage.value = null
     previousCPU = undefined
@@ -95,6 +111,7 @@ function powerStatus(now: boolean | null, history: boolean | null) { if (now ===
 function powerClass(now: boolean | null) { return now === null ? 'unknown' : now ? 'hot' : 'cool' }
 function temperatureClass(value: number | null) { return value === null ? 'unknown' : value >= 80 ? 'hot' : value >= 65 ? 'warm' : 'cool' }
 function temperatureFill(value: number | null) { return value === null ? '0%' : `${Math.max(0, Math.min(100, value))}%` }
+function clientRate(mac:string,direction:'rx'|'tx'){const sample=clientRates.value[mac];return sample?`${bytes(sample[direction])}/s`:'采样中'}
 function clientSignal(rssi?: number) { return rssi === undefined ? '未知' : `${Math.max(0,Math.min(100,Math.round((rssi+100)*100/70)))}%` }
 function duration(seconds?: number) { if (seconds === undefined) return '—'; const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}小时${m}分`:`${m}分${s}秒` }
 function percent(used: number, total: number) { return total > 0 ? `${(100 * used / total).toFixed(1)}%` : '—' }
@@ -136,7 +153,7 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
       <div class="panel-title"><div><h2>AP 在线客户端</h2><p>在线状态/MAC/RSSI 来自 hostapd；IPv4/主机名仅在活动 DHCP 租约按 MAC 匹配时显示。</p></div><span class="client-count">{{ apClients.length }} 台</span></div>
       <p v-if="clientInventoryError" class="footnote">AP 客户端数据暂不可用。</p>
       <p v-else-if="!apClients.length" class="footnote">当前没有关联客户端。</p>
-      <div v-else class="table-wrap"><table><thead><tr><th>设备</th><th>MAC</th><th>IPv4</th><th>信号</th><th>在线时长</th><th>接收累计</th><th>发送累计</th></tr></thead><tbody><tr v-for="client in apClients" :key="client.mac"><td>{{ client.hostname || '—' }}</td><td><code>{{ client.mac }}</code></td><td>{{ client.ipv4 || '—' }}</td><td><div class="signal-cell"><span>{{ client.rssi_dbm === undefined ? '—' : `${client.rssi_dbm} dBm` }}</span><i><b :style="{width: clientSignal(client.rssi_dbm)}"></b></i></div></td><td>{{ duration(client.connected_seconds) }}</td><td>{{ client.rx_bytes === undefined ? '—' : bytes(client.rx_bytes) }}</td><td>{{ client.tx_bytes === undefined ? '—' : bytes(client.tx_bytes) }}</td></tr></tbody></table></div>
+      <div v-else class="table-wrap"><table><thead><tr><th>设备</th><th>MAC</th><th>IPv4</th><th>信号</th><th>在线时长</th><th>客户端上行累计</th><th>客户端下行累计</th><th>上行速率</th><th>下行速率</th></tr></thead><tbody><tr v-for="client in apClients" :key="client.mac"><td>{{ client.hostname || '—' }}</td><td><code>{{ client.mac }}</code></td><td>{{ client.ipv4 || '—' }}</td><td><div class="signal-cell"><span>{{ client.rssi_dbm === undefined ? '—' : `${client.rssi_dbm} dBm` }}</span><i><b :style="{width: clientSignal(client.rssi_dbm)}"></b></i></div></td><td>{{ duration(client.connected_seconds) }}</td><td>{{ client.rx_bytes === undefined ? '—' : bytes(client.rx_bytes) }}</td><td>{{ client.tx_bytes === undefined ? '—' : bytes(client.tx_bytes) }}</td><td>{{ clientRate(client.mac,'rx') }}</td><td>{{ clientRate(client.mac,'tx') }}</td></tr></tbody></table></div>
     </section>
     <section v-if="interfaces.length" class="panel interfaces">
       <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>

@@ -25,7 +25,7 @@ func clientsHandler(provider clients.Provider, logger *slog.Logger) http.Handler
 		result, err := provider.Clients(r.Context())
 		if err == nil {
 			cached = result
-			expires = time.Now().Add(5 * time.Second)
+			expires = time.Now().Add(2 * time.Second)
 		}
 		mu.Unlock()
 		if err != nil {
