@@ -14,4 +14,4 @@ SQLite 作为本地存储，版本化迁移；存储接口隔离后续远程集�
 - OpenWrt/ImmortalWRT：netifd、UCI、ubus、procd、fw4/nftables adapters；不能假设 systemd 或 Debian 路径，也不能绕过 fw4 生命周期。
 - 核心、API、规则、前端和模型不依赖具体系统服务。ARM64、ARMv7、AMD64 及低内存约束需分别验证；libpcap 可选构建，不妨碍纯 Go 核心。
 
-当前已增加只读 Linux 接口枚举和 `/proc/net/dev` 字节计数 API（`GET /api/interfaces`），以及明确标示未实现能力的 dashboard 状态 API；Vue 开发页显示接口地址与累计收发字节。前端每 5 秒轮询快照计算近似速率，API 最多每 2 秒采集一次；速率依赖两次内核累计计数差，重置/计数器回绕时等待下一样本。这不等于逐包测量，也不能归属 AP 客户端。接口地址/硬件地址属于敏感本机元数据。API 仍只绑定 loopback。其余架构是设计，不代表已完成能力。目标目录按功能逐步引入 `cmd/`、`internal/`、`adapters/`、`frontend/`、`deployments/`、`tests/` 与 `docs/`。
+当前已增加只读 Linux 系统资源 API（`GET /api/system`）：读取 hostname、OS/架构、CPU 累计计数、MemAvailable 和根文件系统容量；Vue 每 5 秒差分估算 CPU 使用率，并展示内存/磁盘。首次 CPU 采样只显示“采样中”。另有网卡枚举和 `/proc/net/dev` 字节计数 API（`GET /api/interfaces`）及 Dashboard 能力状态；Vue 显示接口地址与累计收发字节。前端每 5 秒轮询快照计算近似速率，API 最多每 2 秒采集一次；速率依赖两次内核累计计数差，重置/计数器回绕时等待下一样本。这不等于逐包测量，也不能归属 AP 客户端。接口地址/硬件地址属于敏感本机元数据。API 仍只绑定 loopback。其余架构是设计，不代表已完成能力。目标目录按功能逐步引入 `cmd/`、`internal/`、`adapters/`、`frontend/`、`deployments/`、`tests/` 与 `docs/`。

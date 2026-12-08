@@ -47,7 +47,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("SQLite settings store initialized")
 	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithProviders(linux.InterfaceProvider{}, logger), cfg.AllowedCIDRs),
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithSystemAndInterfaces(linux.SystemProvider{}, linux.InterfaceProvider{}, logger), cfg.AllowedCIDRs),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}

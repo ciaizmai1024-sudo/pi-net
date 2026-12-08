@@ -7,29 +7,34 @@ type Dashboard = {
   capabilities: Record<string, string>
 }
 type NetworkInterface = { name: string; index: number; mtu: number; up: boolean; loopback: boolean; hardware_address?: string; addresses?: string[]; rx_bytes: number; tx_bytes: number }
+type SystemSnapshot = { hostname: string; os: string; architecture: string; cpus: number; cpu_counters: Record<string, number>; memory_total_bytes: number; memory_available_bytes: number; disk_total_bytes: number; disk_available_bytes: number }
 
 const result = ref('正在检查本机 API…')
 const dashboard = ref<Dashboard | null>(null)
 const interfaces = ref<NetworkInterface[]>([])
+const system = ref<SystemSnapshot | null>(null)
+const cpuUsage = ref<number | null>(null)
 const rates = ref<Record<string, { rx: number; tx: number }>>({})
 const error = ref('')
 const connected = ref(false)
 const labels: Record<string, string> = { system: '系统状态', interfaces: '网络接口', clients: 'AP 客户端', traffic: '流量统计', connections: '连接监控', dns: 'DNS 事件', firewall: '防火墙', proxy: '代理', capture: '数据包抓取' }
-function stateLabel(state: string) { return ({ unavailable: '未接入', read_only_not_connected: '未连接', not_configured: '未配置', not_implemented: '未实现' } as Record<string, string>)[state] ?? state }
+function stateLabel(state: string) { return ({ available: '只读可用', unavailable: '未接入', read_only_not_connected: '未连接', not_configured: '未配置', not_implemented: '未实现' } as Record<string, string>)[state] ?? state }
 let events: EventSource | undefined
 let controller: AbortController | undefined
 let poller: ReturnType<typeof setInterval> | undefined
 let previousAt = 0
 let previousCounters: Record<string, { rx: number; tx: number }> = {}
+let previousCPU: Record<string, number> | undefined
 
 async function refresh() {
   controller?.abort()
   controller = new AbortController()
   error.value = ''
   try {
-    const [response, interfaceResponse] = await Promise.all([
+    const [response, interfaceResponse, systemResponse] = await Promise.all([
       fetch('/api/dashboard', { signal: controller.signal, cache: 'no-store' }),
       fetch('/api/interfaces', { signal: controller.signal, cache: 'no-store' }),
+      fetch('/api/system', { signal: controller.signal, cache: 'no-store' }),
     ])
     if (!response.ok) throw new Error(`Dashboard HTTP ${response.status}`)
     dashboard.value = await response.json() as Dashboard
@@ -49,6 +54,19 @@ async function refresh() {
       previousAt = now
       interfaces.value = next
     } else interfaces.value = []
+    if (systemResponse.ok) {
+      const next = await systemResponse.json() as SystemSnapshot
+      if (previousCPU) {
+        const beforeTotal = Object.values(previousCPU).reduce((a,b)=>a+b,0)
+        const afterTotal = Object.values(next.cpu_counters).reduce((a,b)=>a+b,0)
+        const beforeIdle = (previousCPU.idle ?? 0) + (previousCPU.iowait ?? 0)
+        const afterIdle = (next.cpu_counters.idle ?? 0) + (next.cpu_counters.iowait ?? 0)
+        const totalDelta = afterTotal-beforeTotal
+        if (totalDelta>0 && afterIdle>=beforeIdle) cpuUsage.value = Math.max(0,Math.min(100,100*(1-(afterIdle-beforeIdle)/totalDelta)))
+      }
+      previousCPU = next.cpu_counters
+      system.value = next
+    } else system.value = null
     result.value = 'API 可访问'
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') return
@@ -57,11 +75,15 @@ async function refresh() {
     dashboard.value = null
     interfaces.value = []
     rates.value = {}
+    system.value = null
+    cpuUsage.value = null
+    previousCPU = undefined
     previousAt = 0
     previousCounters = {}
   }
 }
 
+function percent(used: number, total: number) { return total > 0 ? `${(100 * used / total).toFixed(1)}%` : '—' }
 function rate(name: string, direction: 'rx' | 'tx') { const sample = rates.value[name]; return sample ? `${bytes(sample[direction])}/s` : '采样中' }
 function bytes(value: number) { const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let size = value; let unit = 0; while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ } return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}` }
 
@@ -85,6 +107,10 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
         <article v-for="(state, name) in dashboard.capabilities" :key="name"><span>{{ labels[name] ?? name }}</span><strong>{{ stateLabel(state) }}</strong></article>
       </div>
       <p v-if="dashboard" class="footnote">{{ dashboard.message }}</p>
+    </section>
+    <section v-if="system" class="panel system-panel">
+      <div class="panel-title"><div><h2>主机资源（只读）</h2><p>{{ system.hostname }} · {{ system.os }}/{{ system.architecture }} · {{ system.cpus }} CPU</p></div></div>
+      <div class="capabilities"><article><span>CPU 使用率</span><strong>{{ cpuUsage === null ? '采样中' : `${cpuUsage.toFixed(1)}%` }}</strong></article><article><span>内存已用</span><strong>{{ bytes(system.memory_total_bytes-system.memory_available_bytes) }} / {{ bytes(system.memory_total_bytes) }} · {{ percent(system.memory_total_bytes-system.memory_available_bytes,system.memory_total_bytes) }}</strong></article><article><span>根分区已用</span><strong>{{ bytes(system.disk_total_bytes-system.disk_available_bytes) }} / {{ bytes(system.disk_total_bytes) }} · {{ percent(system.disk_total_bytes-system.disk_available_bytes,system.disk_total_bytes) }}</strong></article></div>
     </section>
     <section v-if="interfaces.length" class="panel interfaces">
       <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>
