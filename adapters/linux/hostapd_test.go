@@ -28,6 +28,16 @@ tx_bytes=20`
 	}
 }
 
+func TestParseHostapdTreatsZeroSignalAsUnavailable(t *testing.T) {
+	got, err := parseHostapdStations("02:11:22:33:44:55\nsignal=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].RSSI != nil {
+		t.Fatalf("zero RSSI should be unavailable: %+v", got)
+	}
+}
+
 func TestParseHostapdEmpty(t *testing.T) {
 	got, err := parseHostapdStations("")
 	if err != nil || len(got) != 0 {

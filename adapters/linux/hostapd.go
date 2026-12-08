@@ -113,7 +113,7 @@ func parseHostapdStations(output string) ([]clients.Client, error) {
 		}
 		switch key {
 		case "signal":
-			if n, err := strconv.Atoi(value); err == nil && n >= -127 && n <= 0 {
+			if n, err := strconv.Atoi(value); err == nil && n >= -127 && n < 0 {
 				current.RSSI = &n
 			}
 		case "connected_time":
