@@ -4,19 +4,25 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"pinet/internal/system"
 )
 
 type SystemProvider struct {
-	ProcStat    string
-	ProcMeminfo string
-	RootPath    string
+	ProcStat     string
+	ProcMeminfo  string
+	RootPath     string
+	ThermalRoot  string
+	VcgencmdPath string
 }
 
 func (p SystemProvider) Snapshot(ctx context.Context) (system.Snapshot, error) {
@@ -54,8 +60,14 @@ func (p SystemProvider) Snapshot(ctx context.Context) (system.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return system.Snapshot{}, err
 	}
+	tempRoot := p.ThermalRoot
+	if tempRoot == "" {
+		tempRoot = "/sys/class/thermal"
+	}
+	temperature := readCPUTemperature(tempRoot)
+	voltage := readCoreVoltage(ctx, p.VcgencmdPath)
 	blockSize := uint64(fs.Bsize)
-	return system.Snapshot{Hostname: hostname, OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), CPUCounters: cpu, MemoryTotalBytes: total, MemoryAvailableBytes: available, DiskTotalBytes: fs.Blocks * blockSize, DiskAvailableBytes: fs.Bavail * blockSize}, nil
+	return system.Snapshot{Hostname: hostname, OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), CPUCounters: cpu, CPUTemperatureC: temperature, CoreVoltageV: voltage, MemoryTotalBytes: total, MemoryAvailableBytes: available, DiskTotalBytes: fs.Blocks * blockSize, DiskAvailableBytes: fs.Bavail * blockSize}, nil
 }
 
 func readCPU(path string) (system.CPUCounters, error) {
@@ -86,6 +98,61 @@ func readCPU(path string) (system.CPUCounters, error) {
 		return system.CPUCounters{}, err
 	}
 	return system.CPUCounters{}, fmt.Errorf("aggregate CPU counters missing")
+}
+
+// readCPUTemperature reads the kernel thermal zone; missing sensors are reported as unavailable.
+func readCPUTemperature(root string) *float64 {
+	zones, err := filepath.Glob(filepath.Join(root, "thermal_zone*"))
+	if err != nil {
+		return nil
+	}
+	for _, zone := range zones {
+		kind, err := os.ReadFile(filepath.Join(zone, "type"))
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(string(kind)) != "cpu-thermal" && strings.TrimSpace(string(kind)) != "x86_pkg_temp" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(zone, "temp"))
+		if err != nil {
+			continue
+		}
+		milli, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+		if err != nil || milli < -100000 || milli > 250000 {
+			continue
+		}
+		value := float64(milli) / 1000
+		return &value
+	}
+	return nil
+}
+
+// readCoreVoltage uses Raspberry Pi firmware's read-only voltage query. It is
+// optional; no process is invoked if the fixed system binary is absent.
+func readCoreVoltage(ctx context.Context, binary string) *float64 {
+	if binary == "" {
+		binary = "/usr/bin/vcgencmd"
+	}
+	info, err := os.Stat(binary)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return nil
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	output, err := exec.CommandContext(commandCtx, binary, "measure_volts", "core").Output()
+	if err != nil {
+		return nil
+	}
+	text := strings.TrimSpace(string(output))
+	if !strings.HasPrefix(text, "volt=") || !strings.HasSuffix(text, "V") {
+		return nil
+	}
+	value, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimPrefix(text, "volt="), "V"), 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0.1 || value > 5 {
+		return nil
+	}
+	return &value
 }
 
 func readMemory(path string) (uint64, uint64, error) {

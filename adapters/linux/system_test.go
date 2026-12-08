@@ -26,6 +26,45 @@ func TestReadCPUMalformed(t *testing.T) {
 		t.Fatal("accepted malformed cpu")
 	}
 }
+func TestReadCPUTemperature(t *testing.T) {
+	root := t.TempDir()
+	zone := filepath.Join(root, "thermal_zone0")
+	if err := os.Mkdir(zone, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zone, "type"), []byte("cpu-thermal\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zone, "temp"), []byte("51540\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := readCPUTemperature(root)
+	if got == nil || *got < 51.539 || *got > 51.541 {
+		t.Fatalf("temperature %v", got)
+	}
+	if got := readCPUTemperature(t.TempDir()); got != nil {
+		t.Fatalf("expected unavailable sensor, got %v", *got)
+	}
+}
+
+func TestReadCoreVoltage(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "vcgencmd")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'volt=1.3000V\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := readCoreVoltage(t.Context(), binary)
+	if got == nil || *got < 1.299 || *got > 1.301 {
+		t.Fatalf("voltage %v", got)
+	}
+	bad := filepath.Join(t.TempDir(), "badcmd")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\nprintf 'volt=999V\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCoreVoltage(t.Context(), bad); got != nil {
+		t.Fatalf("accepted invalid voltage %v", *got)
+	}
+}
+
 func TestReadMemory(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "meminfo")
 	data := "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nBuffers: 50 kB\nCached: 150 kB\n"

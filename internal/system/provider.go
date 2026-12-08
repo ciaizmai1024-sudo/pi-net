@@ -20,6 +20,8 @@ type Snapshot struct {
 	Architecture         string      `json:"architecture"`
 	CPUs                 int         `json:"cpus"`
 	CPUCounters          CPUCounters `json:"cpu_counters"`
+	CPUTemperatureC      *float64    `json:"cpu_temperature_c"`
+	CoreVoltageV         *float64    `json:"core_voltage_v"`
 	MemoryTotalBytes     uint64      `json:"memory_total_bytes"`
 	MemoryAvailableBytes uint64      `json:"memory_available_bytes"`
 	DiskTotalBytes       uint64      `json:"disk_total_bytes"`
