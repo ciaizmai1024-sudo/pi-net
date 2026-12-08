@@ -46,8 +46,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		defer store.Close()
 		logger.Info("SQLite settings store initialized")
 	}
+	var apClients *linux.HostapdClientProvider
+	if cfg.HostapdControlDir != "" {
+		apClients = &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
+	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithSystemAndInterfaces(linux.SystemProvider{}, linux.InterfaceProvider{}, logger), cfg.AllowedCIDRs),
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, logger), cfg.AllowedCIDRs),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}

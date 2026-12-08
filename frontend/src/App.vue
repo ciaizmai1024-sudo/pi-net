@@ -7,12 +7,15 @@ type Dashboard = {
   capabilities: Record<string, string>
 }
 type NetworkInterface = { name: string; index: number; mtu: number; up: boolean; loopback: boolean; hardware_address?: string; addresses?: string[]; rx_bytes: number; tx_bytes: number }
+type APClient = { mac: string; rssi_dbm?: number; connected_seconds?: number; rx_bytes?: number; tx_bytes?: number }
 type SystemSnapshot = { hostname: string; os: string; architecture: string; cpus: number; cpu_counters: Record<string, number>; memory_total_bytes: number; memory_available_bytes: number; disk_total_bytes: number; disk_available_bytes: number; cpu_temperature_c: number | null; core_voltage_v: number | null; power_voltage_nominal_v: number | null; under_voltage_now: boolean | null; under_voltage_occurred: boolean | null }
 
 const result = ref('正在检查本机 API…')
 const dashboard = ref<Dashboard | null>(null)
 const interfaces = ref<NetworkInterface[]>([])
 const system = ref<SystemSnapshot | null>(null)
+const apClients = ref<APClient[]>([])
+const clientInventoryError = ref(false)
 const cpuUsage = ref<number | null>(null)
 const rates = ref<Record<string, { rx: number; tx: number }>>({})
 const error = ref('')
@@ -31,10 +34,11 @@ async function refresh() {
   controller = new AbortController()
   error.value = ''
   try {
-    const [response, interfaceResponse, systemResponse] = await Promise.all([
+    const [response, interfaceResponse, systemResponse, clientResponse] = await Promise.all([
       fetch('/api/dashboard', { signal: controller.signal, cache: 'no-store' }),
       fetch('/api/interfaces', { signal: controller.signal, cache: 'no-store' }),
       fetch('/api/system', { signal: controller.signal, cache: 'no-store' }),
+      fetch('/api/clients', { signal: controller.signal, cache: 'no-store' }),
     ])
     if (!response.ok) throw new Error(`Dashboard HTTP ${response.status}`)
     dashboard.value = await response.json() as Dashboard
@@ -54,6 +58,8 @@ async function refresh() {
       previousAt = now
       interfaces.value = next
     } else interfaces.value = []
+    if (clientResponse.ok) { apClients.value = await clientResponse.json() as APClient[]; clientInventoryError.value = false }
+    else { apClients.value = []; clientInventoryError.value = true }
     if (systemResponse.ok) {
       const next = await systemResponse.json() as SystemSnapshot
       if (previousCPU) {
@@ -76,6 +82,8 @@ async function refresh() {
     interfaces.value = []
     rates.value = {}
     system.value = null
+    apClients.value = []
+    clientInventoryError.value = true
     cpuUsage.value = null
     previousCPU = undefined
     previousAt = 0
@@ -87,6 +95,8 @@ function powerStatus(now: boolean | null, history: boolean | null) { if (now ===
 function powerClass(now: boolean | null) { return now === null ? 'unknown' : now ? 'hot' : 'cool' }
 function temperatureClass(value: number | null) { return value === null ? 'unknown' : value >= 80 ? 'hot' : value >= 65 ? 'warm' : 'cool' }
 function temperatureFill(value: number | null) { return value === null ? '0%' : `${Math.max(0, Math.min(100, value))}%` }
+function clientSignal(rssi?: number) { return rssi === undefined ? '未知' : `${Math.max(0,Math.min(100,Math.round((rssi+100)*100/70)))}%` }
+function duration(seconds?: number) { if (seconds === undefined) return '—'; const h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return h?`${h}小时${m}分`:`${m}分${s}秒` }
 function percent(used: number, total: number) { return total > 0 ? `${(100 * used / total).toFixed(1)}%` : '—' }
 function rate(name: string, direction: 'rx' | 'tx') { const sample = rates.value[name]; return sample ? `${bytes(sample[direction])}/s` : '采样中' }
 function bytes(value: number) { const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let size = value; let unit = 0; while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ } return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}` }
@@ -104,7 +114,7 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
 <template>
   <main>
     <header><div><p class="eyebrow">LINUX GATEWAY CONTROL PLANE</p><h1>PiNet</h1></div><span class="badge" :class="connected ? 'online' : 'offline'">{{ connected ? 'API 在线' : '等待连接' }}</span></header>
-    <section class="notice"><strong>开发预览</strong><span>仅显示 API 能力状态；尚未采集设备或网络流量，也没有控制真实网关。</span></section>
+    <section class="notice"><strong>开发预览</strong><span>仅展示已启用的只读遥测；其余采集与所有网关控制功能尚未实现。</span></section>
     <section class="panel">
       <div class="panel-title"><div><h2>系统概览</h2><p>{{ result }}<template v-if="error"> · {{ error }}</template></p></div><button @click="refresh">刷新状态</button></div>
       <div v-if="dashboard" class="capabilities">
@@ -122,6 +132,12 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
       </div>
       <div class="capabilities"><article><span>内存已用</span><strong>{{ bytes(system.memory_total_bytes-system.memory_available_bytes) }} / {{ bytes(system.memory_total_bytes) }} · {{ percent(system.memory_total_bytes-system.memory_available_bytes,system.memory_total_bytes) }}</strong></article><article><span>根分区已用</span><strong>{{ bytes(system.disk_total_bytes-system.disk_available_bytes) }} / {{ bytes(system.disk_total_bytes) }} · {{ percent(system.disk_total_bytes-system.disk_available_bytes,system.disk_total_bytes) }}</strong></article></div>
     </section>
+    <section v-if="dashboard?.capabilities.clients === 'available'" class="panel clients-panel">
+      <div class="panel-title"><div><h2>AP 在线客户端</h2><p>来自 hostapd 当前关联列表；MAC/RSSI 为直接观测，不代表 DHCP 或 IP 映射。</p></div><span class="client-count">{{ apClients.length }} 台</span></div>
+      <p v-if="clientInventoryError" class="footnote">AP 客户端数据暂不可用。</p>
+      <p v-else-if="!apClients.length" class="footnote">当前没有关联客户端。</p>
+      <div v-else class="table-wrap"><table><thead><tr><th>MAC</th><th>信号</th><th>在线时长</th><th>接收累计</th><th>发送累计</th></tr></thead><tbody><tr v-for="client in apClients" :key="client.mac"><td><code>{{ client.mac }}</code></td><td><div class="signal-cell"><span>{{ client.rssi_dbm === undefined ? '—' : `${client.rssi_dbm} dBm` }}</span><i><b :style="{width: clientSignal(client.rssi_dbm)}"></b></i></div></td><td>{{ duration(client.connected_seconds) }}</td><td>{{ client.rx_bytes === undefined ? '—' : bytes(client.rx_bytes) }}</td><td>{{ client.tx_bytes === undefined ? '—' : bytes(client.tx_bytes) }}</td></tr></tbody></table></div>
+    </section>
     <section v-if="interfaces.length" class="panel interfaces">
       <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>
       <div class="table-wrap"><table><thead><tr><th>接口</th><th>状态</th><th>地址</th><th>接收累计</th><th>发送累计</th><th>接收速率</th><th>发送速率</th></tr></thead><tbody>
@@ -133,5 +149,5 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
 </template>
 
 <style>
-:root{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#e6edf7;background:#0b1020;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0}main{max-width:1040px;margin:0 auto;padding:48px 24px}header,.panel-title{display:flex;align-items:center;justify-content:space-between;gap:20px}h1{font-size:34px;letter-spacing:-1px;margin:4px 0 28px}.eyebrow{font-size:11px;letter-spacing:2px;color:#8092b4;margin:0}.badge{border:1px solid #34415c;border-radius:20px;padding:7px 12px;font-size:13px}.online{color:#66dbab}.offline{color:#a5b1c7}.notice,.panel{border:1px solid #222d43;background:#11192a;border-radius:12px;padding:20px 22px}.notice{display:flex;gap:14px;color:#aebbd0;margin-bottom:24px;font-size:14px}.notice strong{color:#f0c879;white-space:nowrap}.panel-title h2{font-size:18px;margin:0 0 6px}.panel-title p,.footnote{font-size:13px;color:#8493ad;margin:0}.panel-title button{color:#dce6f6;background:#1a2740;border:1px solid #34415c;border-radius:7px;padding:8px 13px;cursor:pointer}.capabilities{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:22px}.capabilities article{padding:15px;border:1px solid #25314a;border-radius:8px;display:flex;flex-direction:column;gap:10px}.capabilities article span{font-size:13px;color:#9cabc3}.capabilities article strong{font-size:14px;color:#f0c879}.footnote{margin-top:18px}footer{font-size:12px;color:#64738d;text-align:center;margin-top:30px}.sensor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:22px}.sensor-card{position:relative;min-height:126px;padding:16px;border:1px solid #25314a;border-radius:9px;display:grid;grid-template-columns:40px 1fr;grid-template-rows:auto 6px;gap:12px;background:#0f1727}.sensor-icon{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#1b2940;color:#91b9ff}.sensor-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.sensor-copy{display:flex;flex-direction:column;gap:6px}.sensor-copy span{font-size:12px;color:#9cabc3}.sensor-copy strong{font-size:19px;color:#eaf0fa}.meter{grid-column:1/3;height:5px;background:#25314a;border-radius:5px;overflow:hidden}.meter i{display:block;height:100%;background:#78aaff;border-radius:5px;transition:width .8s ease}.sensor-card.cool .thermo-icon{color:#67d6b1;background:#12352f}.sensor-card.warm .thermo-icon{color:#f0c879;background:#3b3020}.sensor-card.hot .thermo-icon{color:#ff7777;background:#3e222b}.sensor-card.warm .meter i{background:#f0c879}.sensor-card.hot .meter i{background:#ff6879}.bolt-icon{color:#f0c879;background:#3b3020}.voltage-card{grid-template-rows:auto 6px}.supply-icon{color:#83bbff;background:#1b2940}.supply-card.cool .supply-icon{color:#67d6b1;background:#12352f}.supply-card.hot .supply-icon{color:#ff7777;background:#3e222b}.supply-card.unknown .supply-icon{color:#9cabc3}.sensor-copy small{font-size:10px;color:#7585a0}.supply-status{grid-column:1/3;font-size:11px;color:#8fa2bf}.supply-card.hot .supply-status{color:#ff7777}.supply-card.cool .supply-status{color:#67d6b1}.live-tag{position:absolute;right:14px;bottom:12px;font-size:9px;letter-spacing:1px;color:#74d8ad}.live-tag:before{content:"";display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#63d6a4;animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.3;box-shadow:0 0 0 5px #63d6a422}}.interfaces{margin-top:22px}.table-wrap{overflow-x:auto;margin-top:14px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid #25314a;white-space:nowrap}th{color:#8292ad;font-weight:500}td{color:#d0daea}code{color:#8ed4bb}@media(max-width:600px){main{padding:28px 16px}.notice{flex-direction:column;gap:6px}}
+:root{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#e6edf7;background:#0b1020;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0}main{max-width:1040px;margin:0 auto;padding:48px 24px}header,.panel-title{display:flex;align-items:center;justify-content:space-between;gap:20px}h1{font-size:34px;letter-spacing:-1px;margin:4px 0 28px}.eyebrow{font-size:11px;letter-spacing:2px;color:#8092b4;margin:0}.badge{border:1px solid #34415c;border-radius:20px;padding:7px 12px;font-size:13px}.online{color:#66dbab}.offline{color:#a5b1c7}.notice,.panel{border:1px solid #222d43;background:#11192a;border-radius:12px;padding:20px 22px}.notice{display:flex;gap:14px;color:#aebbd0;margin-bottom:24px;font-size:14px}.notice strong{color:#f0c879;white-space:nowrap}.panel-title h2{font-size:18px;margin:0 0 6px}.panel-title p,.footnote{font-size:13px;color:#8493ad;margin:0}.panel-title button{color:#dce6f6;background:#1a2740;border:1px solid #34415c;border-radius:7px;padding:8px 13px;cursor:pointer}.capabilities{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:22px}.capabilities article{padding:15px;border:1px solid #25314a;border-radius:8px;display:flex;flex-direction:column;gap:10px}.capabilities article span{font-size:13px;color:#9cabc3}.capabilities article strong{font-size:14px;color:#f0c879}.footnote{margin-top:18px}footer{font-size:12px;color:#64738d;text-align:center;margin-top:30px}.sensor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:22px}.sensor-card{position:relative;min-height:126px;padding:16px;border:1px solid #25314a;border-radius:9px;display:grid;grid-template-columns:40px 1fr;grid-template-rows:auto 6px;gap:12px;background:#0f1727}.sensor-icon{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#1b2940;color:#91b9ff}.sensor-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.sensor-copy{display:flex;flex-direction:column;gap:6px}.sensor-copy span{font-size:12px;color:#9cabc3}.sensor-copy strong{font-size:19px;color:#eaf0fa}.meter{grid-column:1/3;height:5px;background:#25314a;border-radius:5px;overflow:hidden}.meter i{display:block;height:100%;background:#78aaff;border-radius:5px;transition:width .8s ease}.sensor-card.cool .thermo-icon{color:#67d6b1;background:#12352f}.sensor-card.warm .thermo-icon{color:#f0c879;background:#3b3020}.sensor-card.hot .thermo-icon{color:#ff7777;background:#3e222b}.sensor-card.warm .meter i{background:#f0c879}.sensor-card.hot .meter i{background:#ff6879}.bolt-icon{color:#f0c879;background:#3b3020}.voltage-card{grid-template-rows:auto 6px}.supply-icon{color:#83bbff;background:#1b2940}.supply-card.cool .supply-icon{color:#67d6b1;background:#12352f}.supply-card.hot .supply-icon{color:#ff7777;background:#3e222b}.supply-card.unknown .supply-icon{color:#9cabc3}.sensor-copy small{font-size:10px;color:#7585a0}.supply-status{grid-column:1/3;font-size:11px;color:#8fa2bf}.supply-card.hot .supply-status{color:#ff7777}.supply-card.cool .supply-status{color:#67d6b1}.live-tag{position:absolute;right:14px;bottom:12px;font-size:9px;letter-spacing:1px;color:#74d8ad}.live-tag:before{content:"";display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#63d6a4;animation:pulse 1.6s infinite}@keyframes pulse{50%{opacity:.3;box-shadow:0 0 0 5px #63d6a422}}.interfaces,.clients-panel{margin-top:22px}.client-count{color:#8ed4bb;font-size:13px}.signal-cell{display:flex;align-items:center;gap:8px}.signal-cell i{display:inline-block;width:54px;height:5px;background:#25314a;border-radius:5px;overflow:hidden}.signal-cell b{display:block;height:100%;background:#67d6b1}.signal-cell span{min-width:55px}.table-wrap{overflow-x:auto;margin-top:14px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid #25314a;white-space:nowrap}th{color:#8292ad;font-weight:500}td{color:#d0daea}code{color:#8ed4bb}@media(max-width:600px){main{padding:28px 16px}.notice{flex-direction:column;gap:6px}}
 </style>

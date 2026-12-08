@@ -13,16 +13,16 @@ type Dashboard struct {
 	Capabilities map[string]string `json:"capabilities"`
 }
 
-func dashboardHandler(systemAvailable, interfacesAvailable bool) http.HandlerFunc {
+func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(Dashboard{
 			Status:  "not_ready",
-			Message: "PiNet telemetry collectors are not implemented yet",
+			Message: "Only explicitly configured read-only collectors are active; remaining telemetry is not implemented",
 			Capabilities: map[string]string{
-				"system": capability(systemAvailable), "interfaces": capability(interfacesAvailable), "clients": "unavailable",
+				"system": capability(systemAvailable), "interfaces": capability(interfacesAvailable), "clients": capability(clientsAvailable),
 				"traffic": "unavailable", "connections": "unavailable", "dns": "unavailable",
 				"firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
 			},

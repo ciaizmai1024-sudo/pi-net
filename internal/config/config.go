@@ -12,10 +12,13 @@ import (
 )
 
 type Config struct {
-	Port            int
-	DatabasePath    string
-	ListenAddresses []string
-	AllowedCIDRs    []*net.IPNet
+	Port              int
+	DatabasePath      string
+	ListenAddresses   []string
+	AllowedCIDRs      []*net.IPNet
+	HostapdControlDir string
+	APInterface       string
+	HostapdCLI        string
 }
 
 type listFlag []string
@@ -30,6 +33,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.SetOutput(output)
 	fs.IntVar(&c.Port, "port", 8080, "API port (1–65535)")
 	fs.StringVar(&c.DatabasePath, "db", "", "optional SQLite settings database path")
+	fs.StringVar(&c.HostapdControlDir, "hostapd-control-dir", "", "hostapd control socket directory; enables AP client inventory")
+	fs.StringVar(&c.APInterface, "ap-interface", "", "AP interface name required with -hostapd-control-dir")
+	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
 	fs.Var(&addresses, "listen-address", "listen on this exact IP (repeatable; default 127.0.0.1)")
 	fs.Var(&cidrs, "allow-cidr", "allow client source addresses in this CIDR (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -64,8 +70,32 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		}
 		c.AllowedCIDRs = append(c.AllowedCIDRs, block)
 	}
+	if (c.HostapdControlDir == "") != (c.APInterface == "") {
+		return Config{}, errors.New("-hostapd-control-dir and -ap-interface must be set together")
+	}
+	if c.HostapdControlDir != "" && !strings.HasPrefix(c.HostapdControlDir, "/") {
+		return Config{}, errors.New("hostapd control directory must be absolute")
+	}
+	if c.HostapdCLI == "" || !strings.HasPrefix(c.HostapdCLI, "/") {
+		return Config{}, errors.New("hostapd-cli path must be absolute")
+	}
+	if c.APInterface != "" && !validInterfaceName(c.APInterface) {
+		return Config{}, errors.New("invalid AP interface name")
+	}
 	c.ListenAddresses = addresses
 	return c, nil
+}
+
+func validInterfaceName(name string) bool {
+	if len(name) == 0 || len(name) > 15 {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func (c Config) Addresses() []string {
