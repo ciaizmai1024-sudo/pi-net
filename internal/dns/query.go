@@ -96,13 +96,14 @@ func (r *Ring) DomainFor(clientIP, destinationIP string, now time.Time) (string,
 	if r.full {
 		count = r.capacity
 	}
+	match := ""
 	for offset := 0; offset < count; offset++ {
 		index := r.next - 1 - offset
 		if index < 0 {
 			index += r.capacity
 		}
 		q := r.entries[index]
-		if q.ClientIP != clientIP || q.ResponseTimestamp == nil || q.ResponseCode == nil || *q.ResponseCode != "NOERROR" {
+		if q.ClientIP != clientIP || q.Domain == "" || q.ResponseTimestamp == nil || q.ResponseCode == nil || *q.ResponseCode != "NOERROR" {
 			continue
 		}
 		age := now.Sub(*q.ResponseTimestamp)
@@ -118,11 +119,14 @@ func (r *Ring) DomainFor(clientIP, destinationIP string, now time.Time) (string,
 				ttl = 30 * time.Minute
 			}
 			if age < ttl {
-				return q.Domain, true
+				if match != "" && match != q.Domain {
+					return "", false
+				}
+				match = q.Domain
 			}
 		}
 	}
-	return "", false
+	return match, match != ""
 }
 func (r *Ring) Queries(ctx context.Context) ([]Query, error) {
 	if err := ctx.Err(); err != nil {

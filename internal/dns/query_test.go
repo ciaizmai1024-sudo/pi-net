@@ -51,6 +51,20 @@ func TestRingDomainAssociationIsClientScopedAndTTLBounded(t *testing.T) {
 		}
 	}
 }
+func TestRingDomainAssociationRejectsAmbiguousSharedAddress(t *testing.T) {
+	ring := NewRing(4)
+	now := time.Now().UTC()
+	for i, domain := range []string{"one.example", "two.example"} {
+		port := uint16(53000 + i)
+		ring.Record(Query{Timestamp: now, ClientIP: "100.64.66.20", ResolverIP: "100.64.66.1", ClientPort: port, ID: uint16(i + 1), Domain: domain})
+		if !ring.RecordResponse(uint16(i+1), "100.64.66.20", port, "100.64.66.1", "NOERROR", 1, []AnswerIP{{IP: "203.0.113.9", TTL: 60}}, now.Add(time.Millisecond)) {
+			t.Fatal("response not correlated")
+		}
+	}
+	if domain, ok := ring.DomainFor("100.64.66.20", "203.0.113.9", now.Add(time.Second)); ok {
+		t.Fatalf("ambiguous IP attributed to %q", domain)
+	}
+}
 func TestRingResponseCorrelationRespectsCapacityAndCancellation(t *testing.T) {
 	ring := NewRing(1)
 	now := time.Now()
