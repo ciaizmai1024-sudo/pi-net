@@ -8,6 +8,7 @@ type Connection struct {
 	ClientIP        string `json:"client_ip"`
 	DestinationIP   string `json:"destination_ip"`
 	Protocol        string `json:"protocol"`
+	SourcePort      uint16 `json:"source_port,omitempty"`
 	DestinationPort uint16 `json:"destination_port,omitempty"`
 	State           string `json:"state"`
 	UploadBytes     uint64 `json:"upload_bytes"`
