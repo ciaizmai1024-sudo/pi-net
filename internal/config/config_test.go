@@ -22,6 +22,13 @@ func TestParseAllowsExplicitRestrictedNetworks(t *testing.T) {
 	}
 }
 
+func TestParseDNSCaptureOptIn(t *testing.T) {
+	c, err := Parse([]string{"-dns-capture-interface", "wlan0"}, io.Discard)
+	if err != nil || c.DNSCaptureInterface != "wlan0" {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
 func TestParseHostapdConfig(t *testing.T) {
 	c, err := Parse([]string{"-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0"}, io.Discard)
 	if err != nil || c.HostapdControlDir != "/run/pi-ap" || c.APInterface != "wlan0" {
@@ -30,7 +37,7 @@ func TestParseHostapdConfig(t *testing.T) {
 }
 
 func TestParseRejectsInvalid(t *testing.T) {
-	for _, args := range [][]string{{"-port", "0"}, {"-port", "65536"}, {"-port", "-1"}, {"-listen-address", "0.0.0.0"}, {"-listen-address", "172.22.22.221"}, {"-listen-address", "172.22.22.221", "-allow-cidr", "bad"}, {"-hostapd-control-dir", "/run/pi-ap"}, {"-hostapd-control-dir", "relative", "-ap-interface", "wlan0"}, {"-dhcp-lease-file", "/tmp/leases"}, {"-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-dhcp-lease-file", "relative"}, {"-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0;reboot"}, {"extra"}} {
+	for _, args := range [][]string{{"-port", "0"}, {"-port", "65536"}, {"-port", "-1"}, {"-listen-address", "0.0.0.0"}, {"-listen-address", "172.22.22.221"}, {"-listen-address", "172.22.22.221", "-allow-cidr", "bad"}, {"-hostapd-control-dir", "/run/pi-ap"}, {"-hostapd-control-dir", "relative", "-ap-interface", "wlan0"}, {"-dhcp-lease-file", "/tmp/leases"}, {"-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-dhcp-lease-file", "relative"}, {"-dns-capture-interface", "wlan0;foo"}, {"-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0;reboot"}, {"extra"}} {
 		if _, err := Parse(args, io.Discard); err == nil {
 			t.Errorf("accepted %v", args)
 		}

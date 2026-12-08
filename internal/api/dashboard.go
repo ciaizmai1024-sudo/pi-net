@@ -13,7 +13,7 @@ type Dashboard struct {
 	Capabilities map[string]string `json:"capabilities"`
 }
 
-func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool) http.HandlerFunc {
+func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable, dnsAvailable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -23,8 +23,8 @@ func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, co
 			Message: "Only explicitly configured read-only collectors are active; remaining telemetry is not implemented",
 			Capabilities: map[string]string{
 				"system": capability(systemAvailable), "interfaces": capability(interfacesAvailable), "clients": capability(clientsAvailable),
-				"traffic": "unavailable", "dns": "unavailable",
-				"connections": capability(connectionsAvailable), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
+				"traffic":     "unavailable",
+				"connections": capability(connectionsAvailable), "dns": capability(dnsAvailable), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
 			},
 		})
 	}

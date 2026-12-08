@@ -10,6 +10,7 @@ import (
 
 	"pinet/internal/clients"
 	"pinet/internal/connections"
+	"pinet/internal/dns"
 	"pinet/internal/network"
 	"pinet/internal/system"
 	"pinet/internal/web"
@@ -30,6 +31,10 @@ func NewHandlerWithTelemetry(host system.Provider, interfaces network.InterfaceP
 }
 
 func NewHandlerWithFullTelemetry(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, logger *slog.Logger) http.Handler {
+	return NewHandlerWithAllTelemetry(host, interfaces, apClients, activeConnections, nil, logger)
+}
+
+func NewHandlerWithAllTelemetry(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -47,6 +52,9 @@ func NewHandlerWithFullTelemetry(host system.Provider, interfaces network.Interf
 	if activeConnections != nil {
 		mux.HandleFunc("GET /api/connections", connectionsHandler(activeConnections, logger))
 	}
+	if queries != nil {
+		mux.HandleFunc("GET /api/dns/queries", dnsQueriesHandler(queries, logger))
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -54,7 +62,7 @@ func NewHandlerWithFullTelemetry(host system.Provider, interfaces network.Interf
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
-	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil))
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries != nil))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:

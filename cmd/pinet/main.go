@@ -48,13 +48,17 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	var apClients *linux.DHCPLeaseClientProvider
 	var activeConnections *linux.ConntrackProvider
+	var dnsCapture *linux.DNSCapture
+	if cfg.DNSCaptureInterface != "" {
+		dnsCapture = linux.NewDNSCapture(cfg.DNSCaptureInterface, 1000)
+	}
 	if cfg.HostapdControlDir != "" {
 		stations := &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
 		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile}
 		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithFullTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, logger), cfg.AllowedCIDRs),
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithAllTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, logger), cfg.AllowedCIDRs),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
@@ -69,6 +73,13 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		listeners = append(listeners, listener)
 		logger.Info("development API listening", "address", listener.Addr().String())
+	}
+	if dnsCapture != nil {
+		go func() {
+			if err := dnsCapture.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("DNS packet capture stopped", "error", err)
+			}
+		}()
 	}
 	done := make(chan error, len(listeners))
 	for _, listener := range listeners {
