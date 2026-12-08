@@ -211,7 +211,7 @@ type DNSMessage struct {
 }
 
 func parseDNSAnswerIPs(parser *dnsmessage.Parser, isResponse bool, questionCount uint16) []dns.AnswerIP {
-	if !isResponse || questionCount == 0 {
+	if !isResponse || questionCount != 1 {
 		return nil
 	}
 	records := make([]dns.AnswerIP, 0)

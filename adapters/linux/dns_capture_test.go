@@ -173,7 +173,7 @@ func makeDNSResponseFrame(t *testing.T, ipv6 bool) []byte {
 	binary.BigEndian.PutUint16(frame[udpOffset+2:udpOffset+4], 53000)
 	return frame
 }
-func makeDNSAnswerResponseFrame(t *testing.T, ipv6 bool) []byte {
+func makeDNSAnswerResponseFrame(t *testing.T, ipv6 bool, additionalQuestion ...bool) []byte {
 	t.Helper()
 	name, err := dnsmessage.NewName("example.org.")
 	if err != nil {
@@ -185,6 +185,11 @@ func makeDNSAnswerResponseFrame(t *testing.T, ipv6 bool) []byte {
 	}
 	if err := builder.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
 		t.Fatal(err)
+	}
+	if len(additionalQuestion) > 0 && additionalQuestion[0] {
+		if err := builder.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := builder.StartAnswers(); err != nil {
 		t.Fatal(err)
@@ -228,6 +233,13 @@ func TestParseDNSResponsesExtractOnlyAddressMetadata(t *testing.T) {
 		}
 	}
 }
+func TestMultiQuestionDNSResponseDoesNotCreateDomainIPMapping(t *testing.T) {
+	message, ok := ParseDNSMessage(makeDNSAnswerResponseFrame(t, false, true), time.Now())
+	if !ok || len(message.ResolvedIPs) != 0 {
+		t.Fatalf("%+v ok=%v", message, ok)
+	}
+}
+
 func TestParseDNSResponses(t *testing.T) {
 	for _, ipv6 := range []bool{false, true} {
 		message, ok := ParseDNSMessage(makeDNSResponseFrame(t, ipv6), time.Now())
