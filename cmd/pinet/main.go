@@ -47,18 +47,28 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("SQLite settings store initialized")
 	}
 	server := &http.Server{
-		Addr: cfg.Address(), Handler: api.NewHandlerWithProviders(linux.InterfaceProvider{}, logger), ReadHeaderTimeout: 5 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithProviders(linux.InterfaceProvider{}, logger), cfg.AllowedCIDRs),
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	listener, err := net.Listen("tcp", server.Addr)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+	listeners := make([]net.Listener, 0, len(cfg.Addresses()))
+	for _, address := range cfg.Addresses() {
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return fmt.Errorf("listen on %s: %w", address, err)
+		}
+		listeners = append(listeners, listener)
+		logger.Info("development API listening", "address", listener.Addr().String())
 	}
-	logger.Info("development API listening", "address", listener.Addr().String())
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
+	done := make(chan error, len(listeners))
+	for _, listener := range listeners {
+		go func(l net.Listener) { done <- server.Serve(l) }(listener)
+	}
 	select {
-	case err = <-done:
+	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
