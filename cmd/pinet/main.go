@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"pinet/adapters/linux"
 	"pinet/adapters/sqlite"
 	"pinet/internal/api"
 	"pinet/internal/config"
@@ -46,7 +47,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("SQLite settings store initialized")
 	}
 	server := &http.Server{
-		Addr: cfg.Address(), Handler: api.NewHandler(), ReadHeaderTimeout: 5 * time.Second,
+		Addr: cfg.Address(), Handler: api.NewHandlerWithProviders(linux.InterfaceProvider{}, logger), ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	listener, err := net.Listen("tcp", server.Addr)

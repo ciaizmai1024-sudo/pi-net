@@ -4,12 +4,23 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
+
+	"pinet/internal/network"
 )
 
-func NewHandler() http.Handler {
+func NewHandler() http.Handler { return NewHandlerWithProviders(nil, slog.Default()) }
+
+func NewHandlerWithProviders(interfaces network.InterfaceProvider, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	mux := http.NewServeMux()
+	if interfaces != nil {
+		mux.HandleFunc("GET /api/interfaces", interfacesHandler(interfaces, logger))
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -17,6 +28,7 @@ func NewHandler() http.Handler {
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler)
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:

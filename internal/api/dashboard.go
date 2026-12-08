@@ -1,0 +1,29 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+// Dashboard is deliberately explicit about unavailable telemetry. Values are
+// never fabricated while the platform collector is not yet implemented.
+type Dashboard struct {
+	Status       string            `json:"status"`
+	Message      string            `json:"message"`
+	Capabilities map[string]string `json:"capabilities"`
+}
+
+func dashboardHandler(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(Dashboard{
+		Status:  "not_ready",
+		Message: "PiNet telemetry collectors are not implemented yet",
+		Capabilities: map[string]string{
+			"system": "unavailable", "interfaces": "unavailable", "clients": "unavailable",
+			"traffic": "unavailable", "connections": "unavailable", "dns": "unavailable",
+			"firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
+		},
+	})
+}

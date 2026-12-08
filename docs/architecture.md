@@ -14,4 +14,4 @@ SQLite 作为本地存储，版本化迁移；存储接口隔离后续远程集�
 - OpenWrt/ImmortalWRT：netifd、UCI、ubus、procd、fw4/nftables adapters；不能假设 systemd 或 Debian 路径，也不能绕过 fw4 生命周期。
 - 核心、API、规则、前端和模型不依赖具体系统服务。ARM64、ARMv7、AMD64 及低内存约束需分别验证；libpcap 可选构建，不妨碍纯 Go 核心。
 
-当前仅有本地健康检查和 UI 骨架，以上是设计，不是已完成能力。目标目录按功能逐步引入 `cmd/`、`internal/`、`adapters/`、`frontend/`、`deployments/`、`tests/` 与 `docs/`。
+当前已增加只读 Linux 接口枚举和 `/proc/net/dev` 字节计数 API（`GET /api/interfaces`），以及明确标示未实现能力的 dashboard 状态 API；Vue 开发页显示接口地址与累计收发字节。这不是流速、客户端归属或 AP 识别；接口地址/硬件地址属于敏感本机元数据。API 仍只绑定 loopback。其余架构是设计，不代表已完成能力。目标目录按功能逐步引入 `cmd/`、`internal/`、`adapters/`、`frontend/`、`deployments/`、`tests/` 与 `docs/`。

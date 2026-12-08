@@ -1,18 +1,78 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-const result = ref('尚未检查；开发 API 仅监听本机。')
-async function check() {
-  try {
-    const response = await fetch('/api/health')
-    result.value = response.ok ? JSON.stringify(await response.json()) : `HTTP ${response.status}`
-  } catch { result.value = '无法连接 API；请确认本机开发服务已启动。' }
+import { onMounted, onUnmounted, ref } from 'vue'
+
+type Dashboard = {
+  status: 'not_ready' | 'ready'
+  message: string
+  capabilities: Record<string, string>
 }
+type NetworkInterface = { name: string; index: number; mtu: number; up: boolean; loopback: boolean; hardware_address?: string; addresses?: string[]; rx_bytes: number; tx_bytes: number }
+
+const result = ref('正在检查本机 API…')
+const dashboard = ref<Dashboard | null>(null)
+const interfaces = ref<NetworkInterface[]>([])
+const error = ref('')
+const connected = ref(false)
+const labels: Record<string, string> = { system: '系统状态', interfaces: '网络接口', clients: 'AP 客户端', traffic: '流量统计', connections: '连接监控', dns: 'DNS 事件', firewall: '防火墙', proxy: '代理', capture: '数据包抓取' }
+function stateLabel(state: string) { return ({ unavailable: '未接入', read_only_not_connected: '未连接', not_configured: '未配置', not_implemented: '未实现' } as Record<string, string>)[state] ?? state }
+let events: EventSource | undefined
+let controller: AbortController | undefined
+
+async function refresh() {
+  controller?.abort()
+  controller = new AbortController()
+  error.value = ''
+  try {
+    const [response, interfaceResponse] = await Promise.all([
+      fetch('/api/dashboard', { signal: controller.signal, cache: 'no-store' }),
+      fetch('/api/interfaces', { signal: controller.signal, cache: 'no-store' }),
+    ])
+    if (!response.ok) throw new Error(`Dashboard HTTP ${response.status}`)
+    dashboard.value = await response.json() as Dashboard
+    if (interfaceResponse.ok) interfaces.value = await interfaceResponse.json() as NetworkInterface[]
+    else interfaces.value = []
+    result.value = 'API 可访问'
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return
+    error.value = e instanceof Error ? e.message : '未知错误'
+    result.value = '无法连接 API'
+    dashboard.value = null
+    interfaces.value = []
+  }
+}
+
+function bytes(value: number) { const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']; let size = value; let unit = 0; while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++ } return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}` }
+
+onMounted(() => {
+  void refresh()
+  events = new EventSource('/api/events')
+  events.addEventListener('health', () => { connected.value = true })
+  events.onerror = () => { connected.value = false }
+})
+onUnmounted(() => { controller?.abort(); events?.close() })
 </script>
+
 <template>
   <main>
-    <h1>PiNet</h1>
-    <p>工程基础开发中；尚未连接网关，也未启用网络管理功能。</p>
-    <button @click="check">检查本机 API</button><p>{{ result }}</p>
+    <header><div><p class="eyebrow">LINUX GATEWAY CONTROL PLANE</p><h1>PiNet</h1></div><span class="badge" :class="connected ? 'online' : 'offline'">{{ connected ? 'API 在线' : '等待连接' }}</span></header>
+    <section class="notice"><strong>开发预览</strong><span>仅显示 API 能力状态；尚未采集设备或网络流量，也没有控制真实网关。</span></section>
+    <section class="panel">
+      <div class="panel-title"><div><h2>系统概览</h2><p>{{ result }}<template v-if="error"> · {{ error }}</template></p></div><button @click="refresh">刷新状态</button></div>
+      <div v-if="dashboard" class="capabilities">
+        <article v-for="(state, name) in dashboard.capabilities" :key="name"><span>{{ labels[name] ?? name }}</span><strong>{{ stateLabel(state) }}</strong></article>
+      </div>
+      <p v-if="dashboard" class="footnote">{{ dashboard.message }}</p>
+    </section>
+    <section v-if="interfaces.length" class="panel interfaces">
+      <div class="panel-title"><div><h2>网络接口（只读）</h2><p>来自本机 Linux 接口和内核字节计数器</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>接口</th><th>状态</th><th>地址</th><th>接收</th><th>发送</th></tr></thead><tbody>
+        <tr v-for="item in interfaces" :key="item.index"><td><code>{{ item.name }}</code></td><td>{{ item.up ? 'UP' : 'DOWN' }}</td><td>{{ item.addresses?.join(' · ') || '—' }}</td><td>{{ bytes(item.rx_bytes) }}</td><td>{{ bytes(item.tx_bytes) }}</td></tr>
+      </tbody></table></div>
+    </section>
+    <footer>PiNet · 本机开发模式 · 未授权用于生产网络</footer>
   </main>
 </template>
-<style scoped>main { font-family: sans-serif; max-width: 60rem; margin: 4rem auto; padding: 1rem; }</style>
+
+<style>
+:root{font-family:Inter,"Noto Sans SC",system-ui,sans-serif;color:#e6edf7;background:#0b1020;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}body{margin:0}main{max-width:1040px;margin:0 auto;padding:48px 24px}header,.panel-title{display:flex;align-items:center;justify-content:space-between;gap:20px}h1{font-size:34px;letter-spacing:-1px;margin:4px 0 28px}.eyebrow{font-size:11px;letter-spacing:2px;color:#8092b4;margin:0}.badge{border:1px solid #34415c;border-radius:20px;padding:7px 12px;font-size:13px}.online{color:#66dbab}.offline{color:#a5b1c7}.notice,.panel{border:1px solid #222d43;background:#11192a;border-radius:12px;padding:20px 22px}.notice{display:flex;gap:14px;color:#aebbd0;margin-bottom:24px;font-size:14px}.notice strong{color:#f0c879;white-space:nowrap}.panel-title h2{font-size:18px;margin:0 0 6px}.panel-title p,.footnote{font-size:13px;color:#8493ad;margin:0}.panel-title button{color:#dce6f6;background:#1a2740;border:1px solid #34415c;border-radius:7px;padding:8px 13px;cursor:pointer}.capabilities{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:22px}.capabilities article{padding:15px;border:1px solid #25314a;border-radius:8px;display:flex;flex-direction:column;gap:10px}.capabilities article span{font-size:13px;color:#9cabc3}.capabilities article strong{font-size:14px;color:#f0c879}.footnote{margin-top:18px}footer{font-size:12px;color:#64738d;text-align:center;margin-top:30px}.interfaces{margin-top:22px}.table-wrap{overflow-x:auto;margin-top:14px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid #25314a;white-space:nowrap}th{color:#8292ad;font-weight:500}td{color:#d0daea}code{color:#8ed4bb}@media(max-width:600px){main{padding:28px 16px}.notice{flex-direction:column;gap:6px}}
+</style>
