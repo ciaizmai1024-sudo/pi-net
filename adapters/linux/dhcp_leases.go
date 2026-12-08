@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,11 +23,14 @@ type DHCPLease struct {
 	Expiry   int64
 }
 
-// DHCPLeaseClientProvider maps only current hostapd stations to unexpired
-// dnsmasq IPv4 leases. It does not infer clients from routed/NAT traffic.
+// DHCPLeaseClientProvider maps current hostapd stations to unexpired dnsmasq
+// IPv4 leases and same-interface IPv6 neighbor entries by MAC. Neighbor mapping
+// is best-effort and does not infer clients from routed/NAT traffic.
 type DHCPLeaseClientProvider struct {
 	Stations  clients.Provider
 	LeasePath string
+	Interface string
+	Neighbors clients.IPv6NeighborProvider
 	Now       func() time.Time
 }
 
@@ -37,6 +41,39 @@ func (p DHCPLeaseClientProvider) Clients(ctx context.Context) ([]clients.Client,
 	stations, err := p.Stations.Clients(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for i := range stations {
+		stations[i].IPv6Status = "not_configured"
+	}
+	if p.Neighbors != nil && len(stations) > 0 {
+		neighbors, neighborErr := p.Neighbors.IPv6Neighbors(ctx, p.Interface)
+		if neighborErr != nil {
+			for i := range stations {
+				stations[i].IPv6Status = "unavailable"
+			}
+		} else {
+			byMAC := make(map[string][]string)
+			for _, neighbor := range neighbors {
+				mac, err := net.ParseMAC(neighbor.MAC)
+				ip := net.ParseIP(neighbor.IP)
+				if err == nil && len(mac) == 6 && ip != nil && ip.To4() == nil {
+					canonical := strings.ToLower(mac.String())
+					byMAC[canonical] = append(byMAC[canonical], ip.String())
+				}
+			}
+			for mac := range byMAC {
+				sort.Strings(byMAC[mac])
+				byMAC[mac] = uniqueStrings(byMAC[mac])
+			}
+			for i := range stations {
+				if ips := byMAC[strings.ToLower(stations[i].MAC)]; len(ips) > 0 {
+					stations[i].IPv6 = ips
+					stations[i].IPv6Status = "observed"
+				} else {
+					stations[i].IPv6Status = "no_neighbor_entry"
+				}
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -65,6 +102,19 @@ func (p DHCPLeaseClientProvider) Clients(ctx context.Context) ([]clients.Client,
 		}
 	}
 	return stations, nil
+}
+
+func uniqueStrings(values []string) []string {
+	if len(values) < 2 {
+		return values
+	}
+	out := values[:1]
+	for _, value := range values[1:] {
+		if value != out[len(out)-1] {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 func readDHCPLeases(path string, now time.Time) ([]DHCPLease, error) {

@@ -16,6 +16,15 @@ func (s staticClientProvider) Clients(context.Context) ([]clients.Client, error)
 	return append([]clients.Client(nil), s...), nil
 }
 
+type staticIPv6Neighbors struct {
+	rows []clients.IPv6Neighbor
+	err  error
+}
+
+func (s staticIPv6Neighbors) IPv6Neighbors(context.Context, string) ([]clients.IPv6Neighbor, error) {
+	return s.rows, s.err
+}
+
 func TestReadDHCPLeases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dnsmasq.leases")
 	data := `2000 02:11:22:33:44:55 100.64.66.20 phone-a *
@@ -47,6 +56,24 @@ func TestDHCPLeaseProviderJoinsOnlyOnlineStations(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].IPv4 != "100.64.66.20" || got[0].Hostname != "phone-a" || got[1].IPv4 != "" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestIPv6NeighborEnrichmentMatchesMAC(t *testing.T) {
+	provider := DHCPLeaseClientProvider{Stations: staticClientProvider{{MAC: "02:11:22:33:44:55"}, {MAC: "02:aa:bb:cc:dd:ee"}}, Interface: "wlan0", Neighbors: staticIPv6Neighbors{rows: []clients.IPv6Neighbor{{MAC: "02:11:22:33:44:55", IP: "fd00::20"}, {MAC: "02:11:22:33:44:55", IP: "fe80::1234"}, {MAC: "02:11:22:33:44:55", IP: "fd00::20"}}}}
+	got, err := provider.Clients(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].IPv6Status != "observed" || len(got[0].IPv6) != 2 || got[0].IPv6[0] != "fd00::20" || got[1].IPv6Status != "no_neighbor_entry" {
+		t.Fatalf("%+v", got)
+	}
+}
+func TestIPv6NeighborFailureIsReportedWithoutLosingIPv4Client(t *testing.T) {
+	provider := DHCPLeaseClientProvider{Stations: staticClientProvider{{MAC: "02:11:22:33:44:55"}}, Neighbors: staticIPv6Neighbors{err: os.ErrPermission}}
+	got, err := provider.Clients(context.Background())
+	if err != nil || len(got) != 1 || got[0].IPv6Status != "unavailable" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 

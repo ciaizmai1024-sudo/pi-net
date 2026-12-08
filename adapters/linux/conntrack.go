@@ -34,9 +34,13 @@ func (p ConntrackProvider) Connections(ctx context.Context) ([]connections.Conne
 	}
 	byIP := make(map[netip.Addr]string, len(clientsNow))
 	for _, client := range clientsNow {
-		ip, err := netip.ParseAddr(client.IPv4)
-		if err == nil && ip.Is4() {
+		if ip, err := netip.ParseAddr(client.IPv4); err == nil {
 			byIP[ip] = client.MAC
+		}
+		for _, raw := range client.IPv6 {
+			if ip, err := netip.ParseAddr(raw); err == nil && ip.Is6() {
+				byIP[ip] = client.MAC
+			}
 		}
 	}
 	if len(byIP) == 0 {

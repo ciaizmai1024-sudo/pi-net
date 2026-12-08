@@ -61,7 +61,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	if cfg.HostapdControlDir != "" {
 		stations := &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
-		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile}
+		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile, Interface: cfg.APInterface, Neighbors: linux.NetlinkIPv6NeighborProvider{}}
 		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
 	server := &http.Server{
