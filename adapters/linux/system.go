@@ -18,11 +18,12 @@ import (
 )
 
 type SystemProvider struct {
-	ProcStat     string
-	ProcMeminfo  string
-	RootPath     string
-	ThermalRoot  string
-	VcgencmdPath string
+	ProcStat      string
+	ProcMeminfo   string
+	RootPath      string
+	ThermalRoot   string
+	RegulatorRoot string
+	VcgencmdPath  string
 }
 
 func (p SystemProvider) Snapshot(ctx context.Context) (system.Snapshot, error) {
@@ -66,8 +67,14 @@ func (p SystemProvider) Snapshot(ctx context.Context) (system.Snapshot, error) {
 	}
 	temperature := readCPUTemperature(tempRoot)
 	voltage := readCoreVoltage(ctx, p.VcgencmdPath)
+	regulatorRoot := p.RegulatorRoot
+	if regulatorRoot == "" {
+		regulatorRoot = "/sys/class/regulator"
+	}
+	nominalVoltage := readNominalSupplyVoltage(regulatorRoot)
+	undervoltageNow, undervoltageHistory := readUndervoltage(ctx, p.VcgencmdPath)
 	blockSize := uint64(fs.Bsize)
-	return system.Snapshot{Hostname: hostname, OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), CPUCounters: cpu, CPUTemperatureC: temperature, CoreVoltageV: voltage, MemoryTotalBytes: total, MemoryAvailableBytes: available, DiskTotalBytes: fs.Blocks * blockSize, DiskAvailableBytes: fs.Bavail * blockSize}, nil
+	return system.Snapshot{Hostname: hostname, OS: runtime.GOOS, Architecture: runtime.GOARCH, CPUs: runtime.NumCPU(), CPUCounters: cpu, CPUTemperatureC: temperature, CoreVoltageV: voltage, PowerVoltageNominalV: nominalVoltage, UnderVoltageNow: undervoltageNow, UnderVoltageOccurred: undervoltageHistory, MemoryTotalBytes: total, MemoryAvailableBytes: available, DiskTotalBytes: fs.Blocks * blockSize, DiskAvailableBytes: fs.Bavail * blockSize}, nil
 }
 
 func readCPU(path string) (system.CPUCounters, error) {
@@ -153,6 +160,68 @@ func readCoreVoltage(ctx context.Context, binary string) *float64 {
 		return nil
 	}
 	return &value
+}
+
+// readNominalSupplyVoltage reports the regulator's configured nominal value;
+// this fixed regulator does not measure the physical PSU input voltage.
+func readNominalSupplyVoltage(root string) *float64 {
+	regulators, err := filepath.Glob(filepath.Join(root, "regulator*"))
+	if err != nil {
+		return nil
+	}
+	for _, regulator := range regulators {
+		name, err := os.ReadFile(filepath.Join(regulator, "name"))
+		if err != nil || strings.TrimSpace(string(name)) != "5v0" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(regulator, "microvolts"))
+		if err != nil {
+			continue
+		}
+		microvolts, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+		if err != nil || microvolts < 1000000 || microvolts > 20000000 {
+			continue
+		}
+		value := float64(microvolts) / 1000000
+		return &value
+	}
+	return nil
+}
+
+// readUndervoltage queries firmware current and latched undervoltage flags.
+func readUndervoltage(ctx context.Context, binary string) (*bool, *bool) {
+	if binary == "" {
+		binary = "/usr/bin/vcgencmd"
+	}
+	info, err := os.Stat(binary)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return nil, nil
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	output, err := exec.CommandContext(commandCtx, binary, "get_throttled").Output()
+	if err != nil {
+		return nil, nil
+	}
+	value, err := parseThrottled(string(output))
+	if err != nil {
+		return nil, nil
+	}
+	now := value&1 != 0
+	history := value&(1<<16) != 0
+	return &now, &history
+}
+
+func parseThrottled(output string) (uint64, error) {
+	text := strings.TrimSpace(output)
+	if !strings.HasPrefix(text, "throttled=0x") {
+		return 0, fmt.Errorf("invalid throttled response")
+	}
+	value, err := strconv.ParseUint(strings.TrimPrefix(text, "throttled=0x"), 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("parse throttled flags: %w", err)
+	}
+	return value, nil
 }
 
 func readMemory(path string) (uint64, uint64, error) {

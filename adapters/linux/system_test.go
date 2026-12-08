@@ -65,6 +65,51 @@ func TestReadCoreVoltage(t *testing.T) {
 	}
 }
 
+func TestReadNominalSupplyVoltage(t *testing.T) {
+	root := t.TempDir()
+	reg := filepath.Join(root, "regulator.3")
+	if err := os.Mkdir(reg, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reg, "name"), []byte("5v0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reg, "microvolts"), []byte("5000000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := readNominalSupplyVoltage(root)
+	if got == nil || *got != 5 {
+		t.Fatalf("nominal voltage %v", got)
+	}
+	if got := readNominalSupplyVoltage(t.TempDir()); got != nil {
+		t.Fatalf("expected missing regulator, got %v", *got)
+	}
+}
+
+func TestReadUndervoltage(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "vcgencmd")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'throttled=0x50001\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	now, history := readUndervoltage(t.Context(), binary)
+	if now == nil || !*now || history == nil || !*history {
+		t.Fatalf("undervoltage now=%v history=%v", now, history)
+	}
+}
+
+func TestParseThrottled(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want uint64
+		ok   bool
+	}{{"throttled=0x0", 0, true}, {"throttled=0x50005", 0x50005, true}, {"throttled=broken", 0, false}} {
+		got, err := parseThrottled(tc.raw)
+		if (err == nil) != tc.ok || err == nil && got != tc.want {
+			t.Errorf("%q -> %x, %v", tc.raw, got, err)
+		}
+	}
+}
+
 func TestReadMemory(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "meminfo")
 	data := "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nBuffers: 50 kB\nCached: 150 kB\n"

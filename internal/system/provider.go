@@ -22,6 +22,9 @@ type Snapshot struct {
 	CPUCounters          CPUCounters `json:"cpu_counters"`
 	CPUTemperatureC      *float64    `json:"cpu_temperature_c"`
 	CoreVoltageV         *float64    `json:"core_voltage_v"`
+	PowerVoltageNominalV *float64    `json:"power_voltage_nominal_v"`
+	UnderVoltageNow      *bool       `json:"under_voltage_now"`
+	UnderVoltageOccurred *bool       `json:"under_voltage_occurred"`
 	MemoryTotalBytes     uint64      `json:"memory_total_bytes"`
 	MemoryAvailableBytes uint64      `json:"memory_available_bytes"`
 	DiskTotalBytes       uint64      `json:"disk_total_bytes"`
