@@ -68,15 +68,30 @@ func makeDNSFrame(t *testing.T, ipv6 bool, response bool, destinationPort uint16
 
 func TestDNSCaptureReportsNotRunning(t *testing.T) {
 	capture := NewDNSCapture("wlan0", 10)
+	if capture.Available() {
+		t.Fatal("unstarted capture reported available")
+	}
 	if _, err := capture.Queries(t.Context()); err == nil {
 		t.Fatal("capture should not report an empty healthy stream before start")
 	}
 }
 
+func TestDNSCaptureFailedStartupIsUnavailable(t *testing.T) {
+	capture := NewDNSCapture("pinet-interface-that-does-not-exist", 4)
+	if err := capture.Run(t.Context()); err == nil {
+		t.Fatal("invalid interface unexpectedly opened")
+	}
+	if capture.Available() {
+		t.Fatal("failed startup reported available")
+	}
+	if _, err := capture.Queries(t.Context()); err == nil {
+		t.Fatal("failed capture queries did not return error")
+	}
+}
 func TestParseDNSQueryIPv4(t *testing.T) {
 	now := time.Now().UTC()
 	query, ok := ParseDNSQuery(makeDNSFrame(t, false, false, 53), now)
-	if !ok || query.Domain != "example.org" || query.Type != "A" || query.ClientIP != "100.64.66.20" || query.ResolverIP != "100.64.66.1" || query.ClientMAC != "02:11:22:33:44:55" || !query.Timestamp.Equal(now) {
+	if !ok || query.Domain != "example.org" || query.Type != "A" || query.ClientIP != "100.64.66.20" || query.ResolverIP != "100.64.66.1" || query.ClientMAC != "02:11:22:33:44:55" || query.ID != 42 || query.ClientPort != 53000 || !query.Timestamp.Equal(now) {
 		t.Fatalf("%+v ok=%v", query, ok)
 	}
 }
@@ -93,6 +108,17 @@ func TestParseDNSQueryRejectsResponsesAndNonDNS(t *testing.T) {
 		}
 	}
 }
+func TestDNSResponseRCodeAndAnswerCount(t *testing.T) {
+	frame := makeDNSResponseFrame(t, false)
+	dnsOffset := 34 + 8
+	frame[dnsOffset+3] = 3
+	binary.BigEndian.PutUint16(frame[dnsOffset+6:dnsOffset+8], 1)
+	message, ok := ParseDNSMessage(frame, time.Now())
+	if !ok || message.RCode != "NXDOMAIN" || message.Answers != 1 {
+		t.Fatalf("%+v ok=%v", message, ok)
+	}
+}
+
 func TestDNSCaptureBPF(t *testing.T) {
 	vm, err := bpf.NewVM(dnsFilterInstructions())
 	if err != nil {
@@ -110,6 +136,12 @@ func TestDNSCaptureBPF(t *testing.T) {
 	if err != nil || accepted == 0 {
 		t.Fatalf("IPv6 DNS rejected: %d %v", accepted, err)
 	}
+	for _, response := range [][]byte{makeDNSResponseFrame(t, false), makeDNSResponseFrame(t, true)} {
+		accepted, err = vm.Run(response)
+		if err != nil || accepted == 0 {
+			t.Fatalf("DNS response rejected: %d %v", accepted, err)
+		}
+	}
 	v4Options := makeDNSFrame(t, false, false, 53)
 	v4Options = append(v4Options[:34], append([]byte{1, 1, 1, 1}, v4Options[34:]...)...)
 	v4Options[14] = 0x46
@@ -117,5 +149,38 @@ func TestDNSCaptureBPF(t *testing.T) {
 	accepted, err = vm.Run(v4Options)
 	if err != nil || accepted == 0 {
 		t.Fatalf("IPv4 options DNS rejected: %d %v", accepted, err)
+	}
+}
+
+func makeDNSResponseFrame(t *testing.T, ipv6 bool) []byte {
+	t.Helper()
+	frame := makeDNSFrame(t, ipv6, true, 53)
+	tmp := append([]byte(nil), frame[:6]...)
+	copy(frame[:6], frame[6:12])
+	copy(frame[6:12], tmp)
+	udpOffset := 34
+	if ipv6 {
+		udpOffset = 54
+		tmp = append([]byte(nil), frame[22:38]...)
+		copy(frame[22:38], frame[38:54])
+		copy(frame[38:54], tmp)
+	} else {
+		tmp = append([]byte(nil), frame[26:30]...)
+		copy(frame[26:30], frame[30:34])
+		copy(frame[30:34], tmp)
+	}
+	binary.BigEndian.PutUint16(frame[udpOffset:udpOffset+2], 53)
+	binary.BigEndian.PutUint16(frame[udpOffset+2:udpOffset+4], 53000)
+	return frame
+}
+func TestParseDNSResponses(t *testing.T) {
+	for _, ipv6 := range []bool{false, true} {
+		message, ok := ParseDNSMessage(makeDNSResponseFrame(t, ipv6), time.Now())
+		if !ok || !message.Response || message.Query.ID != 42 || message.Query.ClientPort != 53000 || message.RCode != "NOERROR" || message.Answers != 0 || message.Query.ClientMAC != "02:11:22:33:44:55" {
+			t.Fatalf("%+v ok=%v", message, ok)
+		}
+		if ipv6 && message.Query.ClientIP != "fd00::20" || !ipv6 && message.Query.ClientIP != "100.64.66.20" {
+			t.Fatalf("%+v", message.Query)
+		}
 	}
 }

@@ -8,12 +8,18 @@ import (
 )
 
 type Query struct {
-	Timestamp  time.Time `json:"timestamp"`
-	ClientMAC  string    `json:"client_mac"`
-	ClientIP   string    `json:"client_ip"`
-	ResolverIP string    `json:"resolver_ip"`
-	Domain     string    `json:"domain"`
-	Type       string    `json:"type"`
+	Timestamp         time.Time  `json:"timestamp"`
+	ClientMAC         string     `json:"client_mac"`
+	ClientIP          string     `json:"client_ip"`
+	ResolverIP        string     `json:"resolver_ip"`
+	Domain            string     `json:"domain"`
+	Type              string     `json:"type"`
+	ID                uint16     `json:"id"`
+	ClientPort        uint16     `json:"client_port"`
+	ResponseTimestamp *time.Time `json:"response_timestamp,omitempty"`
+	ResponseCode      *string    `json:"response_code,omitempty"`
+	AnswerCount       *int       `json:"answer_count,omitempty"`
+	LatencyMS         *float64   `json:"latency_ms,omitempty"`
 }
 
 type Provider interface {
@@ -42,6 +48,37 @@ func (r *Ring) Record(q Query) {
 	if r.next == 0 {
 		r.full = true
 	}
+}
+func (r *Ring) RecordResponse(id uint16, clientIP string, clientPort uint16, resolverIP string, code string, answers int, observed time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := r.next
+	if r.full {
+		count = r.capacity
+	}
+	for offset := 0; offset < count; offset++ {
+		index := r.next - 1 - offset
+		if index < 0 {
+			index += r.capacity
+		}
+		q := &r.entries[index]
+		if q.ID != id || q.ClientIP != clientIP || q.ClientPort != clientPort || q.ResolverIP != resolverIP || q.ResponseCode != nil {
+			continue
+		}
+		responseAt := observed.UTC()
+		rcode := code
+		answerCount := answers
+		latency := observed.Sub(q.Timestamp).Seconds() * 1000
+		if latency < 0 {
+			latency = 0
+		}
+		q.ResponseTimestamp = &responseAt
+		q.ResponseCode = &rcode
+		q.AnswerCount = &answerCount
+		q.LatencyMS = &latency
+		return true
+	}
+	return false
 }
 func (r *Ring) Queries(ctx context.Context) ([]Query, error) {
 	if err := ctx.Err(); err != nil {

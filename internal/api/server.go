@@ -70,7 +70,7 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
-	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries != nil, history != nil))
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries, history != nil))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:

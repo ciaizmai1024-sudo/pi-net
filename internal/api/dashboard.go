@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+
+	"pinet/internal/dns"
 )
 
 // Dashboard is deliberately explicit about unavailable telemetry. Values are
@@ -13,8 +15,12 @@ type Dashboard struct {
 	Capabilities map[string]string `json:"capabilities"`
 }
 
-func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable, dnsAvailable, historyAvailable bool) http.HandlerFunc {
+func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool, dnsProvider dns.Provider, historyAvailable bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
+		dnsAvailable := dnsProvider != nil
+		if status, ok := dnsProvider.(interface{ Available() bool }); ok {
+			dnsAvailable = status.Available()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
