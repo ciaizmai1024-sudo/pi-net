@@ -65,7 +65,10 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithHistory(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, logger), cfg.AllowedCIDRs),
+		Handler: api.RestrictCIDRs(
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithHistory(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, logger)),
+			cfg.AllowedCIDRs,
+		),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
