@@ -1,9 +1,11 @@
-// Package api exposes the local development health endpoint.
+// Package api exposes development-only local endpoints.
 package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"time"
 )
 
 func NewHandler() http.Handler {
@@ -13,5 +15,30 @@ func NewHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "pinet"})
 	})
+	mux.HandleFunc("GET /api/events", healthEvents)
 	return mux
+}
+
+// healthEvents is a minimal SSE transport, not a traffic monitoring feed.
+func healthEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		if _, err := fmt.Fprint(w, "event: health\ndata: {\"status\":\"ok\"}\n\n"); err != nil {
+			return
+		}
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
