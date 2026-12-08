@@ -47,12 +47,14 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("SQLite settings store initialized")
 	}
 	var apClients *linux.DHCPLeaseClientProvider
+	var activeConnections *linux.ConntrackProvider
 	if cfg.HostapdControlDir != "" {
 		stations := &linux.HostapdClientProvider{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface}
 		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile}
+		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
 	server := &http.Server{
-		Handler:           api.RestrictCIDRs(api.NewHandlerWithTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, logger), cfg.AllowedCIDRs),
+		Handler:           api.RestrictCIDRs(api.NewHandlerWithFullTelemetry(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, logger), cfg.AllowedCIDRs),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
