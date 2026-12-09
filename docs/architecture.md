@@ -1,6 +1,6 @@
 # 架构与适配边界（初稿）
 
-控制平面负责认证授权、API、规则、配置、审计和可视化；数据平面负责采集与受控执行。核心定义领域模型和能力接口，系统访问只通过 adapter；不在业务代码中执行 shell。Provider 包括 Network、Interface、Client、Traffic、Connection、Capture、DNS、Firewall、Proxy、MITM、Service、Config、Storage。接口按实际用例逐步定义，避免提前冻结无法验证的抽象。能力发现明确区分不支持、权限不足和未知。
+控制平面负责认证授权、API、规则、配置、审计和可视化；数据平面负责采集与受控执行。核心定义领域模型和能力接口，系统访问只通过 adapter；不在业务代码中执行 shell。Provider 包括 Network、Interface、Client、Traffic、Connection、Capture、DNS、Firewall、Proxy、MITM、Service、Config、Storage。接口按实际用例逐步定义，避免提前冻结无法验证的抽象。能力发现明确区分不支持、权限不足和未知。当前 `internal/policy` 仅提供 AP 接入 allowlist/blacklist 与 WAN 出口阻断的纯决策模型（dry-run）；不修改 hostapd/nftables，不代表设备端限制已经生效。按 MAC 的策略会受客户端随机 MAC/更换地址影响，实际执行前需明确 allowlist 默认拒绝导致的自锁风险、LAN/WAN 区域判别及回滚流程。
 
 SQLite 作为本地存储，版本化迁移；除设置外可选保存每分钟主机指标，最多保留 30 天，Dashboard 支持 1h/24h/7d 历史查询。存储接口隔离后续远程集中存储，远程协议、同步和一致性尚待设计。Vue 3 + TypeScript 独立前端；开发期 API 仅本机。认证、授权、CSRF、TLS 和可信网络边界完成前不得远程部署。
 
