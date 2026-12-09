@@ -3,7 +3,7 @@ package policy
 import "testing"
 
 func TestOpenPolicyBlacklistAndInternetBlockAreSeparate(t *testing.T) {
-	e, err := NewEvaluator(Policy{Rules: []ClientRule{{MAC: "02:11:22:33:44:55", Access: AccessDeny}, {MAC: "02:aa:bb:cc:dd:ee", BlockInternet: true}}})
+	e, err := NewEvaluator(Policy{APMode: ModeOpen, Rules: []ClientRule{{MAC: "02:11:22:33:44:55", Access: AccessDeny}, {MAC: "02:aa:bb:cc:dd:ee", BlockInternet: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,6 +17,19 @@ func TestOpenPolicyBlacklistAndInternetBlockAreSeparate(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+func TestDefaultAPModeIsAllowList(t *testing.T) {
+	e, err := NewEvaluator(Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Policy().APMode != ModeAllowList {
+		t.Fatalf("default mode=%q", e.Policy().APMode)
+	}
+	if d := e.Evaluate("02:11:22:33:44:55"); d.AssociationAllowed || d.AssociationReason != "not_allowlisted" {
+		t.Fatalf("unlisted client was not denied by default: %+v", d)
+	}
+}
+
 func TestAllowListDefaultsToDenyAndSupportsInternetOnlyBlock(t *testing.T) {
 	e, err := NewEvaluator(Policy{APMode: ModeAllowList, Rules: []ClientRule{{MAC: "02:11:22:33:44:55", Access: AccessAllow, BlockInternet: true}}})
 	if err != nil {
@@ -55,7 +68,7 @@ func TestPolicyValidationAndNormalization(t *testing.T) {
 	if _, err := NewEvaluator(Policy{Rules: []ClientRule{{MAC: "02:11:22:33:44:55"}, {MAC: "02:11:22:33:44:55"}}}); err == nil {
 		t.Fatal("duplicate MAC accepted")
 	}
-	e, err := NewEvaluator(Policy{Rules: []ClientRule{{MAC: "02:AA:BB:CC:DD:EE", Access: ""}}})
+	e, err := NewEvaluator(Policy{APMode: ModeOpen, Rules: []ClientRule{{MAC: "02:AA:BB:CC:DD:EE", Access: ""}}})
 	if err != nil {
 		t.Fatal(err)
 	}

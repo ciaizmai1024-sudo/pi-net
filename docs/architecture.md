@@ -1,6 +1,6 @@
 # 架构与适配边界（初稿）
 
-控制平面负责认证授权、API、规则、配置、审计和可视化；数据平面负责采集与受控执行。核心定义领域模型和能力接口，系统访问只通过 adapter；不在业务代码中执行 shell。Provider 包括 Network、Interface、Client、Traffic、Connection、Capture、DNS、Firewall、Proxy、MITM、Service、Config、Storage。接口按实际用例逐步定义，避免提前冻结无法验证的抽象。能力发现明确区分不支持、权限不足和未知。`-policy-file` 可加载私有 JSON AP 策略；Dashboard 与只读 GET 预览展示 AP allowlist/blacklist、WAN 阻断决策（dry-run）；loopback-only `PUT /api/policy` 可编辑并原子保存私有策略文件。仍无策略数据库或 hostapd/nftables enforcement；网页预览/保存不代表设备端限制已经生效。按 MAC 的策略会受客户端随机 MAC/更换地址影响，实际执行前需明确 allowlist 默认拒绝导致的自锁风险、LAN/WAN 区域判别及回滚流程。
+控制平面负责认证授权、API、规则、配置、审计和可视化；数据平面负责采集与受控执行。核心定义领域模型和能力接口，系统访问只通过 adapter；不在业务代码中执行 shell。Provider 包括 Network、Interface、Client、Traffic、Connection、Capture、DNS、Firewall、Proxy、MITM、Service、Config、Storage。接口按实际用例逐步定义，避免提前冻结无法验证的抽象。能力发现明确区分不支持、权限不足和未知。`-policy-file` 可加载私有 JSON AP 策略；loopback-only `PUT /api/policy` 可编辑并原子保存。显式启用 `-enforce-domains` 后，精确 AP listener 上的 DNS proxy 与 `wlan0` AP-CIDR TCP/UDP 53 redirect 对 DNS 域名规则实际返回 NXDOMAIN；DoH/DoT、直接 IP 与已有连接缓存不受控。显式启用 `-enforce-mac` 后，MAC allowlist/blacklist 经 hostapd ACL 实际执行，WAN 阻断仍为 dry-run；网页分别展示 hostapd 与 DNS enforcement 状态。按 MAC 的策略会受客户端随机 MAC/更换地址影响，allowlist 默认拒绝可能导致自锁，必须先保留管理设备允许规则并保留回滚路径。
 
 SQLite 作为本地存储，版本化迁移；除设置外可选保存每分钟主机指标，最多保留 30 天，Dashboard 支持 1h/24h/7d 历史查询。存储接口隔离后续远程集中存储，远程协议、同步和一致性尚待设计。Vue 3 + TypeScript 独立前端；开发期 API 仅本机。认证、授权、CSRF、TLS 和可信网络边界完成前不得远程部署。
 

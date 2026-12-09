@@ -89,7 +89,7 @@ type Evaluator struct {
 func NewEvaluator(p Policy) (*Evaluator, error) {
 	mode := p.APMode
 	if mode == "" {
-		mode = ModeOpen
+		mode = ModeAllowList
 	}
 	if mode != ModeOpen && mode != ModeAllowList {
 		return nil, fmt.Errorf("invalid AP mode %q", mode)

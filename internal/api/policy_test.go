@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,8 +26,82 @@ func TestPolicyPreviewIsExplicitlyNotEnforced(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || got.DomainMode != policy.DomainBlacklist || len(got.DomainRules) != 1 || got.DomainRules[0].Effect != "block_match" || got.DomainRules[0].MatchType != policy.DomainExact || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "mac_wan_dry_run" || got.DomainEnforced || got.DomainEnforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || got.DomainMode != policy.DomainBlacklist || len(got.DomainRules) != 1 || got.DomainRules[0].Effect != "block_match" || got.DomainRules[0].MatchType != policy.DomainExact || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
 		t.Fatalf("status=%d policy=%+v", w.Code, got)
+	}
+}
+
+type fakePolicyEnforcer struct {
+	calls  int
+	policy policy.Policy
+	err    error
+}
+
+func (f *fakePolicyEnforcer) Apply(_ context.Context, p policy.Policy) error {
+	f.calls++
+	f.policy = p
+	return f.err
+}
+
+func TestPolicyUpdateAppliesHostapdPolicy(t *testing.T) {
+	manager, err := policy.NewMemoryManager(policy.Policy{APMode: policy.ModeOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enforcer := &fakePolicyEnforcer{}
+	h := NewHandlerWithPolicyEnforcer(nil, nil, nil, nil, nil, nil, manager, false, enforcer, nil)
+	r := httptest.NewRequest(http.MethodPut, "/api/policy", strings.NewReader(`{"ap_mode":"allowlist","rules":[{"mac":"02:11:22:33:44:55","access":"allow"}]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = "127.0.0.1:4321"
+	r.Host = "127.0.0.1"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var got policyPreview
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !got.MACEnforced || !got.Enforced || got.MACEnforcement != "hostapd_acl_active" || enforcer.calls != 1 || enforcer.policy.APMode != policy.ModeAllowList {
+		t.Fatalf("status=%d preview=%+v enforcer=%+v", w.Code, got, enforcer)
+	}
+}
+func TestPolicyUpdateRollsBackWhenHostapdApplyFails(t *testing.T) {
+	manager, err := policy.NewMemoryManager(policy.Policy{APMode: policy.ModeOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enforcer := &fakePolicyEnforcer{err: errors.New("hostapd unavailable")}
+	h := NewHandlerWithPolicyEnforcer(nil, nil, nil, nil, nil, nil, manager, false, enforcer, nil)
+	r := httptest.NewRequest(http.MethodPut, "/api/policy", strings.NewReader(`{"ap_mode":"allowlist","rules":[]}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = "127.0.0.1:4321"
+	r.Host = "127.0.0.1"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if manager.Snapshot().Policy().APMode != policy.ModeOpen {
+		t.Fatalf("policy not rolled back: %+v", manager.Snapshot().Policy())
+	}
+}
+
+func TestPolicyPreviewReportsActiveDomainEnforcementSeparately(t *testing.T) {
+	manager, err := policy.NewMemoryManager(policy.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandlerWithDomainFilter(nil, nil, nil, nil, nil, nil, manager, true, nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/policy/preview", nil)
+	r.RemoteAddr = "100.116.202.57:1234"
+	r.Host = "100.90.178.23:18080"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var got policyPreview
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || got.Enforced || !got.DomainEnforced || got.DomainEnforcement != "dns_redirect_active" || got.Editable {
+		t.Fatalf("status=%d preview=%+v", w.Code, got)
 	}
 }
 func TestPolicyPreviewMarksLoopbackEditability(t *testing.T) {

@@ -12,16 +12,21 @@ import (
 )
 
 type Config struct {
-	Port                int
-	DatabasePath        string
-	ListenAddresses     []string
-	AllowedCIDRs        []*net.IPNet
-	HostapdControlDir   string
-	APInterface         string
-	HostapdCLI          string
-	DHCPLeaseFile       string
-	DNSCaptureInterface string
-	PolicyFile          string
+	Port                  int
+	DatabasePath          string
+	ListenAddresses       []string
+	AllowedCIDRs          []*net.IPNet
+	HostapdControlDir     string
+	APInterface           string
+	HostapdCLI            string
+	DHCPLeaseFile         string
+	DNSCaptureInterface   string
+	PolicyFile            string
+	EnforceDomains        bool
+	EnforceMAC            bool
+	DomainFilterAddress   string
+	DomainFilterCIDR      string
+	DomainFilterUpstreams []string
 }
 
 type listFlag []string
@@ -31,7 +36,7 @@ func (l *listFlag) Set(value string) error { *l = append(*l, value); return nil 
 
 func Parse(args []string, output io.Writer) (Config, error) {
 	var c Config
-	var addresses, cidrs listFlag
+	var addresses, cidrs, domainUpstreams listFlag
 	fs := flag.NewFlagSet("pinet", flag.ContinueOnError)
 	fs.SetOutput(output)
 	fs.IntVar(&c.Port, "port", 8080, "API port (1–65535)")
@@ -41,7 +46,12 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
 	fs.StringVar(&c.DHCPLeaseFile, "dhcp-lease-file", "", "optional dnsmasq IPv4 lease file to enrich online AP clients")
 	fs.StringVar(&c.DNSCaptureInterface, "dns-capture-interface", "", "opt-in interface for bounded DNS UDP query metadata capture (requires CAP_NET_RAW)")
-	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file; read-only dry-run, never enforced")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
+	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
+	fs.BoolVar(&c.EnforceMAC, "enforce-mac", false, "enforce AP MAC association policy through hostapd ACL")
+	fs.StringVar(&c.DomainFilterAddress, "domain-filter-address", "100.64.66.1:15353", "exact AP IP:port for the domain filtering DNS proxy")
+	fs.StringVar(&c.DomainFilterCIDR, "domain-filter-cidr", "", "AP client source CIDR to intercept for DNS filtering")
+	fs.Var(&domainUpstreams, "domain-filter-upstream", "upstream DNS server host:port (repeatable)")
 	fs.Var(&addresses, "listen-address", "listen on this exact IP (repeatable; default 127.0.0.1)")
 	fs.Var(&cidrs, "allow-cidr", "allow client source addresses in this CIDR (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -87,6 +97,40 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 	if c.PolicyFile != "" && !strings.HasPrefix(c.PolicyFile, "/") {
 		return Config{}, errors.New("policy file path must be absolute")
+	}
+	if c.EnforceMAC && (c.PolicyFile == "" || c.APInterface == "") {
+		return Config{}, errors.New("MAC enforcement requires -policy-file and AP hostapd interface configuration")
+	}
+	if c.EnforceDomains {
+		if c.PolicyFile == "" || c.APInterface == "" {
+			return Config{}, errors.New("domain enforcement requires -policy-file and AP hostapd interface configuration")
+		}
+		_, block, err := net.ParseCIDR(c.DomainFilterCIDR)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid domain filter client CIDR: %w", err)
+		}
+		host, portText, err := net.SplitHostPort(c.DomainFilterAddress)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid domain filter listen address: %w", err)
+		}
+		ip := net.ParseIP(host)
+		port, portErr := strconv.Atoi(portText)
+		ones, bits := block.Mask.Size()
+		if ip == nil || ip.IsUnspecified() || !block.Contains(ip) || bits != 32 || ones < 16 || portErr != nil || port < 1024 || port > 65535 || port == 53 {
+			return Config{}, fmt.Errorf("domain filter address must be an exact AP IP, use a high port, and belong to an IPv4 client CIDR no broader than /16")
+		}
+		if len(domainUpstreams) == 0 {
+			return Config{}, errors.New("domain enforcement requires at least one -domain-filter-upstream")
+		}
+		for _, upstream := range domainUpstreams {
+			h, p, e := net.SplitHostPort(upstream)
+			n, pe := strconv.Atoi(p)
+			uip := net.ParseIP(h)
+			if e != nil || uip == nil || pe != nil || n < 1 || n > 65535 || (uip.Equal(ip) && n == port) {
+				return Config{}, fmt.Errorf("invalid or recursive domain filter upstream %q", upstream)
+			}
+		}
+		c.DomainFilterUpstreams = append([]string(nil), domainUpstreams...)
 	}
 	if c.DNSCaptureInterface != "" && !validInterfaceName(c.DNSCaptureInterface) {
 		return Config{}, errors.New("invalid DNS capture interface name")

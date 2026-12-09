@@ -15,7 +15,7 @@ type Dashboard struct {
 	Capabilities map[string]string `json:"capabilities"`
 }
 
-func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool, dnsProvider dns.Provider, historyAvailable, policyConfigured bool) http.HandlerFunc {
+func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool, dnsProvider dns.Provider, historyAvailable, policyConfigured, domainFilterEnabled, macEnforced bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		dnsAvailable := dnsProvider != nil
 		if status, ok := dnsProvider.(interface{ Available() bool }); ok {
@@ -30,17 +30,30 @@ func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, co
 			Capabilities: map[string]string{
 				"system": capability(systemAvailable), "interfaces": capability(interfacesAvailable), "clients": capability(clientsAvailable),
 				"traffic":     "unavailable",
-				"connections": capability(connectionsAvailable), "dns": capability(dnsAvailable), "history": capability(historyAvailable), "policy": policyCapability(policyConfigured), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
+				"connections": capability(connectionsAvailable), "dns": capability(dnsAvailable), "history": capability(historyAvailable), "policy": policyCapability(policyConfigured, macEnforced), "domain_filter": domainFilterCapability(policyConfigured, domainFilterEnabled), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
 			},
 		})
 	}
 }
 
-func policyCapability(configured bool) string {
+func policyCapability(configured, macEnforced bool) string {
+	if configured && macEnforced {
+		return "hostapd_enforced"
+	}
 	if configured {
 		return "dry_run_only"
 	}
 	return "not_configured"
+}
+
+func domainFilterCapability(configured, enabled bool) string {
+	if !configured {
+		return "not_configured"
+	}
+	if enabled {
+		return "dns_enforced"
+	}
+	return "dry_run_only"
 }
 
 func capability(available bool) string {

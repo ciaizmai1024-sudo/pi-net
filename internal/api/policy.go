@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"pinet/internal/policy"
 )
@@ -26,22 +28,30 @@ type domainRulePreview struct {
 	Disabled  bool               `json:"disabled,omitempty"`
 	Effect    string             `json:"effect"`
 }
-type policyPreview struct {
-	Mode        policy.APMode       `json:"ap_mode"`
-	DomainMode  policy.DomainMode   `json:"domain_mode"`
-	Enforced    bool                `json:"enforced"`
-	Enforcement string              `json:"enforcement"`
-	Editable    bool                `json:"editable"`
-	Rules       []policyRulePreview `json:"rules"`
-	DomainRules []domainRulePreview `json:"domain_rules"`
+type PolicyEnforcer interface {
+	Apply(context.Context, policy.Policy) error
 }
 
-func policyPreviewHandler(manager *policy.Manager, logger *slog.Logger) http.HandlerFunc {
+type policyPreview struct {
+	Mode              policy.APMode       `json:"ap_mode"`
+	DomainMode        policy.DomainMode   `json:"domain_mode"`
+	Enforced          bool                `json:"enforced"`
+	Enforcement       string              `json:"enforcement"`
+	MACEnforced       bool                `json:"mac_enforced"`
+	MACEnforcement    string              `json:"mac_enforcement"`
+	DomainEnforced    bool                `json:"domain_enforced"`
+	DomainEnforcement string              `json:"domain_enforcement"`
+	Editable          bool                `json:"editable"`
+	Rules             []policyRulePreview `json:"rules"`
+	DomainRules       []domainRulePreview `json:"domain_rules"`
+}
+
+func policyPreviewHandler(manager *policy.Manager, domainEnforced, macEnforced bool, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writePolicyPreview(w, manager.Snapshot(), localPolicyRequest(r), logger)
+		writePolicyPreview(w, manager.Snapshot(), localPolicyRequest(r), domainEnforced, macEnforced, logger)
 	}
 }
-func policyUpdateHandler(manager *policy.Manager, logger *slog.Logger) http.HandlerFunc {
+func policyUpdateHandler(manager *policy.Manager, domainEnforced bool, macEnforcer PolicyEnforcer, writeMu *sync.Mutex, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !localPolicyRequest(r) {
 			http.Error(w, "policy editing is restricted to loopback requests", http.StatusForbidden)
@@ -64,12 +74,29 @@ func policyUpdateHandler(manager *policy.Manager, logger *slog.Logger) http.Hand
 			http.Error(w, "policy body must contain one JSON object", http.StatusBadRequest)
 			return
 		}
+		if writeMu != nil {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+		}
+		previous := manager.Snapshot().Policy()
 		if err := manager.Update(next); err != nil {
 			logger.Warn("reject AP policy update", "error", err)
 			http.Error(w, "invalid or unsaved AP policy", http.StatusBadRequest)
 			return
 		}
-		writePolicyPreview(w, manager.Snapshot(), true, logger)
+		if macEnforcer != nil {
+			if err := macEnforcer.Apply(r.Context(), manager.Snapshot().Policy()); err != nil {
+				logger.Error("apply hostapd ACL; rolling back policy", "error", err)
+				if rollbackErr := manager.Update(previous); rollbackErr != nil {
+					logger.Error("rollback AP policy file failed", "error", rollbackErr)
+				} else if applyErr := macEnforcer.Apply(context.Background(), previous); applyErr != nil {
+					logger.Error("rollback hostapd ACL failed", "error", applyErr)
+				}
+				http.Error(w, "hostapd ACL update failed; rollback attempted", http.StatusInternalServerError)
+				return
+			}
+		}
+		writePolicyPreview(w, manager.Snapshot(), true, domainEnforced, macEnforcer != nil, logger)
 	}
 }
 func domainRuleEffect(mode policy.DomainMode, disabled bool) string {
@@ -81,7 +108,7 @@ func domainRuleEffect(mode policy.DomainMode, disabled bool) string {
 	}
 	return "block_match"
 }
-func writePolicyPreview(w http.ResponseWriter, evaluator *policy.Evaluator, editable bool, logger *slog.Logger) {
+func writePolicyPreview(w http.ResponseWriter, evaluator *policy.Evaluator, editable, domainEnforced, macEnforced bool, logger *slog.Logger) {
 	configured := evaluator.Policy()
 	rows := make([]policyRulePreview, 0, len(configured.Rules))
 	domainRows := make([]domainRulePreview, 0, len(configured.DomainRules))
@@ -93,7 +120,19 @@ func writePolicyPreview(w http.ResponseWriter, evaluator *policy.Evaluator, edit
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(policyPreview{Mode: configured.APMode, DomainMode: configured.DomainMode, Enforced: false, Enforcement: "dry_run_only", Editable: editable, Rules: rows, DomainRules: domainRows}); err != nil {
+	domainEnforcement := "dry_run_only"
+	if domainEnforced {
+		domainEnforcement = "dns_redirect_active"
+	}
+	macEnforcement := "dry_run_only"
+	if macEnforced {
+		macEnforcement = "hostapd_acl_active"
+	}
+	enforcement := "mac_wan_dry_run"
+	if macEnforced {
+		enforcement = "hostapd_acl_active_wan_dry_run"
+	}
+	if err := json.NewEncoder(w).Encode(policyPreview{Mode: configured.APMode, DomainMode: configured.DomainMode, Enforced: macEnforced, Enforcement: enforcement, MACEnforced: macEnforced, MACEnforcement: macEnforcement, DomainEnforced: domainEnforced, DomainEnforcement: domainEnforcement, Editable: editable, Rules: rows, DomainRules: domainRows}); err != nil {
 		logger.Warn("write policy preview", "error", err)
 	}
 }

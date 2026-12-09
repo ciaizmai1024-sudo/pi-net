@@ -17,6 +17,7 @@ import (
 	"pinet/adapters/sqlite"
 	"pinet/internal/api"
 	"pinet/internal/config"
+	"pinet/internal/dnsfilter"
 	"pinet/internal/policy"
 	"pinet/internal/storage"
 	"pinet/internal/telemetry"
@@ -40,6 +41,14 @@ func main() {
 	}
 }
 
+func domainFilterPort(address string) string {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "15353"
+	}
+	return port
+}
+
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	var store *sqlite.Store
 	var metricStore storage.Metrics
@@ -50,7 +59,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("load AP policy: %w", err)
 		}
-		logger.Info("AP policy loaded in dry-run mode", "rules", len(policyManager.Snapshot().Policy().Rules))
+		if cfg.EnforceMAC {
+			logger.Info("AP MAC policy loaded for hostapd enforcement", "rules", len(policyManager.Snapshot().Policy().Rules))
+		} else {
+			logger.Info("AP policy loaded in dry-run mode", "rules", len(policyManager.Snapshot().Policy().Rules))
+		}
 	}
 	if cfg.DatabasePath != "" {
 		var err error
@@ -74,9 +87,42 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		apClients = &linux.DHCPLeaseClientProvider{Stations: stations, LeasePath: cfg.DHCPLeaseFile, Interface: cfg.APInterface, Neighbors: linux.NetlinkIPv6NeighborProvider{}}
 		activeConnections = &linux.ConntrackProvider{Clients: apClients}
 	}
+	var macEnforcer *linux.HostapdACLEnforcer
+	if cfg.EnforceMAC {
+		macEnforcer = &linux.HostapdACLEnforcer{CLIPath: cfg.HostapdCLI, ControlDir: cfg.HostapdControlDir, Interface: cfg.APInterface, AcceptFile: "/var/lib/pinet/hostapd_accept_mac", DenyFile: "/var/lib/pinet/hostapd_deny_mac", ModeFile: "/var/lib/pinet/hostapd_macaddr_acl"}
+		if err := macEnforcer.Apply(ctx, policyManager.Snapshot().Policy()); err != nil {
+			return fmt.Errorf("apply AP MAC policy to hostapd: %w", err)
+		}
+		logger.Info("AP MAC association enforcement active", "mode", policyManager.Snapshot().Policy().APMode, "rules", len(policyManager.Snapshot().Policy().Rules))
+	}
+	var domainFilter *dnsfilter.Server
+	var dnsRedirect *linux.DNSRedirect
+	if cfg.EnforceDomains {
+		var err error
+		domainFilter, err = dnsfilter.New(policyManager, cfg.DomainFilterUpstreams)
+		if err != nil {
+			return fmt.Errorf("create domain DNS filter: %w", err)
+		}
+		if err = domainFilter.Listen(cfg.DomainFilterAddress); err != nil {
+			return err
+		}
+		dnsRedirect = linux.NewDNSRedirect(cfg.APInterface, cfg.DomainFilterCIDR, domainFilterPort(cfg.DomainFilterAddress))
+		if err = dnsRedirect.Apply(ctx); err != nil {
+			domainFilter.Close()
+			return fmt.Errorf("install AP DNS redirect: %w", err)
+		}
+		go domainFilter.Serve(ctx)
+		defer func() {
+			if err := dnsRedirect.Close(); err != nil {
+				logger.Error("remove AP DNS redirect", "error", err)
+			}
+		}()
+		defer domainFilter.Close()
+		logger.Info("AP domain DNS enforcement active", "listen", cfg.DomainFilterAddress, "client_cidr", cfg.DomainFilterCIDR, "upstreams", cfg.DomainFilterUpstreams)
+	}
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicy(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, logger)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,

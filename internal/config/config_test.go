@@ -22,6 +22,43 @@ func TestParseAllowsExplicitRestrictedNetworks(t *testing.T) {
 	}
 }
 
+func TestParseMACEnforcementConfig(t *testing.T) {
+	args := []string{"-policy-file", "/tmp/policy.json", "-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-enforce-mac"}
+	c, err := Parse(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.EnforceMAC {
+		t.Fatalf("MAC enforcement not enabled: %+v", c)
+	}
+	if _, err := Parse([]string{"-enforce-mac"}, io.Discard); err == nil {
+		t.Fatal("accepted MAC enforcement without policy/hostapd")
+	}
+}
+
+func TestParseDomainEnforcementConfig(t *testing.T) {
+	args := []string{"-policy-file", "/tmp/policy.json", "-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-enforce-domains", "-domain-filter-cidr", "100.64.66.0/24", "-domain-filter-address", "100.64.66.1:15353", "-domain-filter-upstream", "223.5.5.5:53"}
+	c, err := Parse(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.EnforceDomains || c.DomainFilterAddress != "100.64.66.1:15353" || len(c.DomainFilterUpstreams) != 1 {
+		t.Fatalf("unexpected config: %+v", c)
+	}
+}
+func TestParseDomainEnforcementRejectsUnsafeConfig(t *testing.T) {
+	base := []string{"-policy-file", "/tmp/policy.json", "-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-enforce-domains", "-domain-filter-cidr", "100.64.66.0/24", "-domain-filter-upstream", "223.5.5.5:53"}
+	for _, extra := range [][]string{{"-domain-filter-address", "0.0.0.0:5353"}, {"-domain-filter-address", "100.64.66.1:53"}, {"-domain-filter-address", "127.0.0.1:5353"}, {"-domain-filter-cidr", "0.0.0.0/0"}, {"-domain-filter-upstream", "resolver.example:53"}, {"-domain-filter-upstream", "100.64.66.1:15353"}} {
+		args := append(append([]string(nil), base...), extra...)
+		if _, err := Parse(args, io.Discard); err == nil {
+			t.Errorf("accepted unsafe config: %v", extra)
+		}
+	}
+	if _, err := Parse([]string{"-enforce-domains", "-hostapd-control-dir", "/run/pi-ap", "-ap-interface", "wlan0", "-domain-filter-cidr", "100.64.66.0/24", "-domain-filter-upstream", "223.5.5.5:53"}, io.Discard); err == nil {
+		t.Fatal("accepted enforcement without policy file")
+	}
+}
+
 func TestParsePolicyFileOptIn(t *testing.T) {
 	c, err := Parse([]string{"-policy-file", "/etc/pinet/policy.json"}, io.Discard)
 	if err != nil || c.PolicyFile != "/etc/pinet/policy.json" {
