@@ -17,6 +17,7 @@ import (
 	"pinet/adapters/sqlite"
 	"pinet/internal/api"
 	"pinet/internal/config"
+	"pinet/internal/policy"
 	"pinet/internal/storage"
 	"pinet/internal/telemetry"
 )
@@ -42,6 +43,15 @@ func main() {
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	var store *sqlite.Store
 	var metricStore storage.Metrics
+	var policyEvaluator *policy.Evaluator
+	if cfg.PolicyFile != "" {
+		var err error
+		policyEvaluator, err = policy.Load(cfg.PolicyFile)
+		if err != nil {
+			return fmt.Errorf("load AP policy: %w", err)
+		}
+		logger.Info("AP policy loaded in dry-run mode", "rules", len(policyEvaluator.Policy().Rules))
+	}
 	if cfg.DatabasePath != "" {
 		var err error
 		store, err = sqlite.Open(ctx, cfg.DatabasePath)
@@ -66,7 +76,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithHistory(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, logger)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicy(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyEvaluator, logger)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,

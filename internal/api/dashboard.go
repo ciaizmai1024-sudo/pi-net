@@ -15,7 +15,7 @@ type Dashboard struct {
 	Capabilities map[string]string `json:"capabilities"`
 }
 
-func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool, dnsProvider dns.Provider, historyAvailable bool) http.HandlerFunc {
+func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, connectionsAvailable bool, dnsProvider dns.Provider, historyAvailable, policyConfigured bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		dnsAvailable := dnsProvider != nil
 		if status, ok := dnsProvider.(interface{ Available() bool }); ok {
@@ -30,10 +30,17 @@ func dashboardHandler(systemAvailable, interfacesAvailable, clientsAvailable, co
 			Capabilities: map[string]string{
 				"system": capability(systemAvailable), "interfaces": capability(interfacesAvailable), "clients": capability(clientsAvailable),
 				"traffic":     "unavailable",
-				"connections": capability(connectionsAvailable), "dns": capability(dnsAvailable), "history": capability(historyAvailable), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
+				"connections": capability(connectionsAvailable), "dns": capability(dnsAvailable), "history": capability(historyAvailable), "policy": policyCapability(policyConfigured), "firewall": "read_only_not_connected", "proxy": "not_configured", "capture": "not_implemented",
 			},
 		})
 	}
+}
+
+func policyCapability(configured bool) string {
+	if configured {
+		return "dry_run_only"
+	}
+	return "not_configured"
 }
 
 func capability(available bool) string {

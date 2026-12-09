@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"time"
 
 	"pinet/internal/clients"
 	"pinet/internal/connections"
 	"pinet/internal/dns"
 	"pinet/internal/network"
+	"pinet/internal/policy"
 	"pinet/internal/storage"
 	"pinet/internal/system"
 	"pinet/internal/web"
@@ -40,6 +42,28 @@ func NewHandlerWithAllTelemetry(host system.Provider, interfaces network.Interfa
 }
 
 func NewHandlerWithHistory(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, history storage.Metrics, logger *slog.Logger) http.Handler {
+	return NewHandlerWithPolicy(host, interfaces, apClients, activeConnections, queries, history, nil, logger)
+}
+
+func NewHandlerWithPolicy(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, history storage.Metrics, policyEvaluator *policy.Evaluator, logger *slog.Logger) http.Handler {
+	if isNilProvider(host) {
+		host = nil
+	}
+	if isNilProvider(interfaces) {
+		interfaces = nil
+	}
+	if isNilProvider(apClients) {
+		apClients = nil
+	}
+	if isNilProvider(activeConnections) {
+		activeConnections = nil
+	}
+	if isNilProvider(queries) {
+		queries = nil
+	}
+	if isNilProvider(history) {
+		history = nil
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -63,6 +87,9 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 	if history != nil {
 		mux.HandleFunc("GET /api/history", historyHandler(history, logger))
 	}
+	if policyEvaluator != nil {
+		mux.HandleFunc("GET /api/policy/preview", policyPreviewHandler(policyEvaluator, logger))
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -70,7 +97,7 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
-	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries, history != nil))
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries, history != nil, policyEvaluator != nil))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:
@@ -81,6 +108,19 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 		}
 	})
 	return mux
+}
+
+func isNilProvider(value any) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // healthEvents is a minimal SSE transport, not a traffic monitoring feed.

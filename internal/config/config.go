@@ -21,6 +21,7 @@ type Config struct {
 	HostapdCLI          string
 	DHCPLeaseFile       string
 	DNSCaptureInterface string
+	PolicyFile          string
 }
 
 type listFlag []string
@@ -40,6 +41,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
 	fs.StringVar(&c.DHCPLeaseFile, "dhcp-lease-file", "", "optional dnsmasq IPv4 lease file to enrich online AP clients")
 	fs.StringVar(&c.DNSCaptureInterface, "dns-capture-interface", "", "opt-in interface for bounded DNS UDP query metadata capture (requires CAP_NET_RAW)")
+	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file; read-only dry-run, never enforced")
 	fs.Var(&addresses, "listen-address", "listen on this exact IP (repeatable; default 127.0.0.1)")
 	fs.Var(&cidrs, "allow-cidr", "allow client source addresses in this CIDR (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -82,6 +84,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	}
 	if c.DHCPLeaseFile != "" && !strings.HasPrefix(c.DHCPLeaseFile, "/") {
 		return Config{}, errors.New("DHCP lease file path must be absolute")
+	}
+	if c.PolicyFile != "" && !strings.HasPrefix(c.PolicyFile, "/") {
+		return Config{}, errors.New("policy file path must be absolute")
 	}
 	if c.DNSCaptureInterface != "" && !validInterfaceName(c.DNSCaptureInterface) {
 		return Config{}, errors.New("invalid DNS capture interface name")

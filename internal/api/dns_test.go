@@ -18,6 +18,21 @@ type fakeDNSProvider struct {
 }
 
 func (f fakeDNSProvider) Queries(context.Context) ([]dns.Query, error) { return f.queries, f.err }
+func TestTypedNilDNSProviderIsTreatedAsUnconfigured(t *testing.T) {
+	var provider *fakeDNSProvider
+	h := NewHandlerWithAllTelemetry(nil, nil, nil, nil, provider, nil)
+	dashboard := httptest.NewRecorder()
+	h.ServeHTTP(dashboard, httptest.NewRequest(http.MethodGet, "/api/dashboard", nil))
+	if dashboard.Code != http.StatusOK || !strings.Contains(dashboard.Body.String(), `"dns":"unavailable"`) {
+		t.Fatalf("%d %s", dashboard.Code, dashboard.Body.String())
+	}
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/dns/queries", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status=%d", response.Code)
+	}
+}
+
 func TestDNSQueryEndpoint(t *testing.T) {
 	code := "NOERROR"
 	latency := 1.25

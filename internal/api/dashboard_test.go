@@ -46,7 +46,7 @@ func TestDashboardReportsUnavailableInsteadOfInventingTelemetry(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Status != "not_ready" || d.Capabilities["clients"] != "unavailable" || d.Capabilities["firewall"] != "read_only_not_connected" {
+	if d.Status != "not_ready" || d.Capabilities["clients"] != "unavailable" || d.Capabilities["firewall"] != "read_only_not_connected" || d.Capabilities["policy"] != "not_configured" {
 		t.Fatalf("unexpected dashboard: %+v", d)
 	}
 }

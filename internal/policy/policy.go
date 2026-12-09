@@ -5,6 +5,7 @@ package policy
 import (
 	"fmt"
 	"net"
+	"sort"
 	"strings"
 )
 
@@ -76,6 +77,15 @@ func NewEvaluator(p Policy) (*Evaluator, error) {
 	}
 	return &Evaluator{mode: mode, rules: rules}, nil
 }
+func (e *Evaluator) Policy() Policy {
+	rules := make([]ClientRule, 0, len(e.rules))
+	for _, rule := range e.rules {
+		rules = append(rules, rule)
+	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].MAC < rules[j].MAC })
+	return Policy{APMode: e.mode, Rules: rules}
+}
+
 func (e *Evaluator) Evaluate(rawMAC string) Decision {
 	mac, err := canonicalMAC(rawMAC)
 	if err != nil {
