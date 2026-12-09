@@ -28,6 +28,7 @@ type Config struct {
 	EnforceMAC            bool
 	DomainFilterAddress   string
 	DomainFilterCIDR      string
+	DomainFilterClientIP  string
 	DomainFilterUpstreams []string
 }
 
@@ -55,6 +56,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.BoolVar(&c.EnforceMAC, "enforce-mac", false, "enforce AP MAC association policy through hostapd ACL")
 	fs.StringVar(&c.DomainFilterAddress, "domain-filter-address", "100.64.66.1:15353", "exact AP IP:port for the domain filtering DNS proxy")
 	fs.StringVar(&c.DomainFilterCIDR, "domain-filter-cidr", "", "AP client source CIDR to intercept for DNS filtering")
+	fs.StringVar(&c.DomainFilterClientIP, "domain-filter-client-ip", "", "optional single IPv4 client to redirect within the AP CIDR")
 	fs.Var(&domainUpstreams, "domain-filter-upstream", "upstream DNS server host:port (repeatable)")
 	fs.Var(&addresses, "listen-address", "listen on this exact IP (repeatable; default 127.0.0.1)")
 	fs.Var(&cidrs, "allow-cidr", "allow client source addresses in this CIDR (repeatable)")
@@ -128,6 +130,12 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		ones, bits := block.Mask.Size()
 		if ip == nil || ip.IsUnspecified() || !block.Contains(ip) || bits != 32 || ones < 16 || portErr != nil || port < 1024 || port > 65535 || port == 53 {
 			return Config{}, fmt.Errorf("domain filter address must be an exact AP IP, use a high port, and belong to an IPv4 client CIDR no broader than /16")
+		}
+		if c.DomainFilterClientIP != "" {
+			client := net.ParseIP(c.DomainFilterClientIP)
+			if client == nil || client.To4() == nil || !block.Contains(client) || client.Equal(ip) {
+				return Config{}, errors.New("domain filter client IP must be a distinct IPv4 address within the AP CIDR")
+			}
 		}
 		if len(domainUpstreams) == 0 {
 			return Config{}, errors.New("domain enforcement requires at least one -domain-filter-upstream")

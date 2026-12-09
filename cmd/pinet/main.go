@@ -110,8 +110,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			return err
 		}
 		if cfg.EnforceDomains {
+			clientCIDR := cfg.DomainFilterCIDR
+			if cfg.DomainFilterClientIP != "" {
+				clientCIDR = cfg.DomainFilterClientIP + "/32"
+			}
 			if cfg.FirewallBackend == "nft" {
-				prefix, parseErr := netip.ParsePrefix(cfg.DomainFilterCIDR)
+				prefix, parseErr := netip.ParsePrefix(clientCIDR)
 				if parseErr != nil {
 					domainFilter.Close()
 					return fmt.Errorf("invalid nft client prefix: %w", parseErr)
@@ -123,7 +127,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				}
 				dnsRedirect = &linux.NFTDNSRedirect{Interface: cfg.APInterface, Table: "pinet", IPv4Prefix: prefix, Port: uint16(port)}
 			} else {
-				dnsRedirect = linux.NewDNSRedirect(cfg.APInterface, cfg.DomainFilterCIDR, domainFilterPort(cfg.DomainFilterAddress))
+				dnsRedirect = linux.NewDNSRedirect(cfg.APInterface, clientCIDR, domainFilterPort(cfg.DomainFilterAddress))
 			}
 			if err = dnsRedirect.Apply(ctx); err != nil {
 				domainFilter.Close()
