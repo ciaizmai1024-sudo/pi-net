@@ -5,6 +5,8 @@ package policy
 import (
 	"fmt"
 	"net"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -34,9 +36,18 @@ const (
 )
 const MaxClientRules = 4096
 
+type DomainMatch string
+
+const (
+	DomainExact    DomainMatch = "exact"
+	DomainWildcard DomainMatch = "wildcard"
+	DomainRegex    DomainMatch = "regex"
+)
+
 type DomainRule struct {
-	Domain   string `json:"domain"`
-	Disabled bool   `json:"disabled,omitempty"`
+	Domain    string      `json:"domain"`
+	MatchType DomainMatch `json:"match_type,omitempty"`
+	Disabled  bool        `json:"disabled,omitempty"`
 }
 type ClientRule struct {
 	MAC           string `json:"mac"`
@@ -63,11 +74,15 @@ type Decision struct {
 	InternetAllowed    bool   `json:"internet_allowed"`
 	InternetReason     string `json:"internet_reason"`
 }
+type compiledDomainRule struct {
+	rule  DomainRule
+	regex *regexp.Regexp
+}
 type Evaluator struct {
 	mode        APMode
 	rules       map[string]ClientRule
 	domainMode  DomainMode
-	domainRules []DomainRule
+	domainRules []compiledDomainRule
 	policy      Policy
 }
 
@@ -110,26 +125,41 @@ func NewEvaluator(p Policy) (*Evaluator, error) {
 		}
 		rules[mac] = ClientRule{MAC: mac, Access: access, BlockInternet: rule.BlockInternet, Disabled: rule.Disabled}
 	}
-	domains := make([]DomainRule, 0, len(p.DomainRules))
+	domains := make([]compiledDomainRule, 0, len(p.DomainRules))
 	domainSeen := make(map[string]bool, len(p.DomainRules))
 	for _, rule := range p.DomainRules {
-		domain, err := canonicalDomain(rule.Domain)
+		matchType := rule.MatchType
+		if matchType == "" {
+			matchType = DomainExact
+		}
+		pattern, compiled, err := compileDomainRule(matchType, rule.Domain)
 		if err != nil {
 			return nil, err
 		}
-		if domainSeen[domain] {
-			return nil, fmt.Errorf("duplicate domain rule for %s", domain)
+		key := string(matchType) + "\x00" + strings.ToLower(pattern)
+		if domainSeen[key] {
+			return nil, fmt.Errorf("duplicate domain rule %s", pattern)
 		}
-		domainSeen[domain] = true
-		domains = append(domains, DomainRule{Domain: domain, Disabled: rule.Disabled})
+		domainSeen[key] = true
+		normalizedRule := DomainRule{Domain: pattern, MatchType: matchType, Disabled: rule.Disabled}
+		domains = append(domains, compiledDomainRule{rule: normalizedRule, regex: compiled})
 	}
-	sort.Slice(domains, func(i, j int) bool { return domains[i].Domain < domains[j].Domain })
+	sort.Slice(domains, func(i, j int) bool {
+		if domains[i].rule.Domain == domains[j].rule.Domain {
+			return domains[i].rule.MatchType < domains[j].rule.MatchType
+		}
+		return domains[i].rule.Domain < domains[j].rule.Domain
+	})
+	normalizedDomains := make([]DomainRule, len(domains))
+	for i, rule := range domains {
+		normalizedDomains[i] = rule.rule
+	}
 	normalized := make([]ClientRule, 0, len(rules))
 	for _, rule := range rules {
 		normalized = append(normalized, rule)
 	}
 	sort.Slice(normalized, func(i, j int) bool { return normalized[i].MAC < normalized[j].MAC })
-	return &Evaluator{mode: mode, rules: rules, domainMode: domainMode, domainRules: domains, policy: Policy{APMode: mode, Rules: normalized, DomainMode: domainMode, DomainRules: domains}}, nil
+	return &Evaluator{mode: mode, rules: rules, domainMode: domainMode, domainRules: domains, policy: Policy{APMode: mode, Rules: normalized, DomainMode: domainMode, DomainRules: normalizedDomains}}, nil
 }
 func (e *Evaluator) Policy() Policy {
 	rules := make([]ClientRule, len(e.policy.Rules))
@@ -175,14 +205,22 @@ func (e *Evaluator) EvaluateDomain(raw string) DomainDecision {
 		return DomainDecision{Domain: strings.ToLower(raw), Reason: "invalid_domain"}
 	}
 	matched := ""
-	for _, rule := range e.domainRules {
+	for _, compiled := range e.domainRules {
+		rule := compiled.rule
 		if rule.Disabled {
 			continue
 		}
-		if domain == rule.Domain || strings.HasSuffix(domain, "."+rule.Domain) {
-			if len(rule.Domain) > len(matched) {
-				matched = rule.Domain
-			}
+		hit := false
+		switch rule.MatchType {
+		case DomainExact:
+			hit = domain == rule.Domain || strings.HasSuffix(domain, "."+rule.Domain)
+		case DomainWildcard:
+			hit, _ = path.Match(rule.Domain, domain)
+		case DomainRegex:
+			hit = compiled.regex.MatchString(domain)
+		}
+		if hit && len(rule.Domain) > len(matched) {
+			matched = rule.Domain
 		}
 	}
 	if e.domainMode == DomainBlacklist {
@@ -196,6 +234,35 @@ func (e *Evaluator) EvaluateDomain(raw string) DomainDecision {
 	}
 	return DomainDecision{Domain: domain, Allowed: false, Reason: "not_allowlisted"}
 }
+func compileDomainRule(matchType DomainMatch, raw string) (string, *regexp.Regexp, error) {
+	pattern := strings.TrimSpace(raw)
+	if pattern == "" || len(pattern) > 512 {
+		return "", nil, fmt.Errorf("invalid or oversized domain pattern")
+	}
+	switch matchType {
+	case DomainExact:
+		domain, err := canonicalDomain(pattern)
+		return domain, nil, err
+	case DomainWildcard:
+		pattern = strings.ToLower(pattern)
+		if strings.ContainsAny(pattern, "/\\:@") {
+			return "", nil, fmt.Errorf("wildcard rules must match domain names only")
+		}
+		if _, err := path.Match(pattern, "example.com"); err != nil {
+			return "", nil, fmt.Errorf("invalid wildcard pattern: %w", err)
+		}
+		return pattern, nil, nil
+	case DomainRegex:
+		compiled, err := regexp.Compile("(?i)" + pattern)
+		if err != nil {
+			return "", nil, fmt.Errorf("invalid domain regex: %w", err)
+		}
+		return pattern, compiled, nil
+	default:
+		return "", nil, fmt.Errorf("invalid domain match type %q", matchType)
+	}
+}
+
 func canonicalDomain(raw string) (string, error) {
 	domain := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(raw), "."))
 	if domain == "" || strings.ContainsAny(domain, "*/\\:@[]") {

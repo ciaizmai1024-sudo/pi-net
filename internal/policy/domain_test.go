@@ -45,8 +45,24 @@ func TestDomainAllowlistAndDisabledEntries(t *testing.T) {
 		t.Fatalf("unlisted domain allowed: %+v", d)
 	}
 }
+func TestDomainWildcardAndRegexRules(t *testing.T) {
+	e, err := NewEvaluator(Policy{DomainRules: []DomainRule{{Domain: "*.example.com", MatchType: DomainWildcard}, {Domain: `^ads[0-9]+\.example\.org$`, MatchType: DomainRegex}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range []string{"shop.example.com", "ads12.example.org"} {
+		if d := e.EvaluateDomain(domain); d.Allowed || d.MatchedRule == "" {
+			t.Fatalf("pattern did not block %s: %+v", domain, d)
+		}
+	}
+	for _, domain := range []string{"example.com", "badexample.com", "ads.example.org"} {
+		if d := e.EvaluateDomain(domain); !d.Allowed {
+			t.Fatalf("pattern overmatched %s: %+v", domain, d)
+		}
+	}
+}
 func TestDomainPolicyRejectsInvalidAndDuplicateRules(t *testing.T) {
-	for _, rules := range [][]DomainRule{{{Domain: "https://example.com/path"}}, {{Domain: "example.com"}, {Domain: "EXAMPLE.COM."}}} {
+	for _, rules := range [][]DomainRule{{{Domain: "https://example.com/path"}}, {{Domain: "example.com"}, {Domain: "EXAMPLE.COM."}}, {{Domain: "[", MatchType: DomainWildcard}}, {{Domain: "(", MatchType: DomainRegex}}} {
 		if _, err := NewEvaluator(Policy{DomainRules: rules}); err == nil {
 			t.Fatalf("accepted invalid domain rules %+v", rules)
 		}

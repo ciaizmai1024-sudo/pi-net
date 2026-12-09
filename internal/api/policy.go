@@ -21,9 +21,10 @@ type policyRulePreview struct {
 	Decision      policy.Decision `json:"decision"`
 }
 type domainRulePreview struct {
-	Domain   string                `json:"domain"`
-	Disabled bool                  `json:"disabled,omitempty"`
-	Decision policy.DomainDecision `json:"decision"`
+	Domain    string             `json:"domain"`
+	MatchType policy.DomainMatch `json:"match_type"`
+	Disabled  bool               `json:"disabled,omitempty"`
+	Effect    string             `json:"effect"`
 }
 type policyPreview struct {
 	Mode        policy.APMode       `json:"ap_mode"`
@@ -71,12 +72,21 @@ func policyUpdateHandler(manager *policy.Manager, logger *slog.Logger) http.Hand
 		writePolicyPreview(w, manager.Snapshot(), true, logger)
 	}
 }
+func domainRuleEffect(mode policy.DomainMode, disabled bool) string {
+	if disabled {
+		return "inactive"
+	}
+	if mode == policy.DomainAllowList {
+		return "allow_match"
+	}
+	return "block_match"
+}
 func writePolicyPreview(w http.ResponseWriter, evaluator *policy.Evaluator, editable bool, logger *slog.Logger) {
 	configured := evaluator.Policy()
 	rows := make([]policyRulePreview, 0, len(configured.Rules))
 	domainRows := make([]domainRulePreview, 0, len(configured.DomainRules))
 	for _, rule := range configured.DomainRules {
-		domainRows = append(domainRows, domainRulePreview{Domain: rule.Domain, Disabled: rule.Disabled, Decision: evaluator.EvaluateDomain(rule.Domain)})
+		domainRows = append(domainRows, domainRulePreview{Domain: rule.Domain, MatchType: rule.MatchType, Disabled: rule.Disabled, Effect: domainRuleEffect(configured.DomainMode, rule.Disabled)})
 	}
 	for _, rule := range configured.Rules {
 		rows = append(rows, policyRulePreview{MAC: rule.MAC, Access: rule.Access, BlockInternet: rule.BlockInternet, Disabled: rule.Disabled, Decision: evaluator.Evaluate(rule.MAC)})

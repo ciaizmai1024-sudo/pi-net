@@ -15,7 +15,7 @@
   "ap_mode": "allowlist",
   "domain_mode": "blacklist",
   "domain_rules": [
-    {"domain": "social.example", "disabled": false}
+    {"domain": "social.example", "match_type": "exact", "disabled": false}
   ],
   "rules": [
     {"mac": "02:00:00:00:00:01", "access": "allow", "block_internet": false},
@@ -33,6 +33,12 @@
 - MAC 规则的 `disabled: true` 暂停该条规则；allowlist 中被停用的 allow 条目会回到默认拒绝，open 模式中被停用的 deny 条目会回到默认允许。
 - `domain_mode: blacklist` 表示仅阻断 `domain_rules` 中启用的域名；`allowlist` 表示仅允许列表中启用的域名，其余域名模拟为阻断。域名规则会匹配本域及其子域；`disabled: true` 停用该条域名规则。
 
-网站名单对所有 AP 客户端共享。来源是可见的 DNS 查询/连接域名推断，仅为 host/domain，不是完整 URL，也看不到 HTTPS 路径；DoH/DoT 等不可观测。**上述 allow/deny/block 现在都只是 dry-run，不会在设备上生效。**
+网站名单对所有 AP 客户端共享。域名 `match_type` 支持：
+
+- `exact`（默认）：域名本身及子域名，如 `example.com`。
+- `wildcard`：Go `path.Match` 通配符，如 `*.example.com`、`ads?.example.net`。
+- `regex`：Go RE2 正则，如 `^ads[0-9]+\\.example\\.com$`；按大小写不敏感方式匹配 DNS 主机名。
+
+当前观测来源是 DNS 查询和由答案 IP 推断的连接域名，只能匹配 hostname/domain，**不支持完整 URL、scheme、端口、路径或 query string**。DNS/conntrack 没有提供这些 URL 部分；HTTPS 路径不可见。DoH/DoT 等也不可观测。以后若要过滤 URL，需另行实现并授权 HTTP URL 数据源；HTTPS URL 路径通常需要代理/MITM，当前没有启用。**上述 allow/deny/block 现在都只是 dry-run，不会在设备上生效。**
 
 策略按 MAC 匹配。客户端 MAC 随机化或更换会使规则失配；MAC 不是强身份凭据。Allowlist 默认拒绝存在把管理终端锁在 AP 外的风险。真实 enforcement 前仍需单独设计 dry-run diff、事务/回滚、IPv4/IPv6 一致性、LAN/WAN 识别和故障保护；不得直接清空或重写设备防火墙规则。

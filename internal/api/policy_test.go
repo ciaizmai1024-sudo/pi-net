@@ -24,7 +24,7 @@ func TestPolicyPreviewIsExplicitlyNotEnforced(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || got.DomainMode != policy.DomainBlacklist || len(got.DomainRules) != 1 || got.DomainRules[0].Decision.Allowed || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || got.DomainMode != policy.DomainBlacklist || len(got.DomainRules) != 1 || got.DomainRules[0].Effect != "block_match" || got.DomainRules[0].MatchType != policy.DomainExact || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
 		t.Fatalf("status=%d policy=%+v", w.Code, got)
 	}
 }
