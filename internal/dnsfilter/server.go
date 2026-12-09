@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type Server struct {
 	closeOnce  sync.Once
 	sem        chan struct{}
 	authorizer AddressAuthorizer
+	logger     *slog.Logger
 }
 
 func New(policyProvider PolicyProvider, upstreams []string) (*Server, error) {
@@ -47,7 +49,7 @@ func New(policyProvider PolicyProvider, upstreams []string) (*Server, error) {
 			return nil, fmt.Errorf("invalid DNS upstream %q: %w", upstream, err)
 		}
 	}
-	return &Server{policy: policyProvider, upstreams: append([]string(nil), upstreams...), sem: make(chan struct{}, 256)}, nil
+	return &Server{policy: policyProvider, upstreams: append([]string(nil), upstreams...), sem: make(chan struct{}, 256), logger: slog.Default()}, nil
 }
 
 // SetAddressAuthorizer configures the destination authorization hook. It must
@@ -179,8 +181,10 @@ func (s *Server) Process(ctx context.Context, query []byte) []byte {
 			return makeResponse(header, questions, dnsmessage.RCodeFormatError)
 		}
 		if !decision.Allowed {
+			s.logger.Info("DNS decision", "domain", decision.Domain, "allowed", false, "reason", decision.Reason, "rcode", "NXDOMAIN")
 			return makeResponse(header, questions, dnsmessage.RCodeNameError)
 		}
+		s.logger.Info("DNS decision", "domain", decision.Domain, "allowed", true, "reason", decision.Reason)
 	}
 	response, err := s.forward(ctx, query)
 	if err != nil {

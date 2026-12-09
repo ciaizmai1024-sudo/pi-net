@@ -1,0 +1,10 @@
+[Unit]
+Description=Remove stale PiNet DNS redirect rules
+After=pinet-domain-filter.service
+
+[Service]
+Type=oneshot
+Environment=PINET_AP_IFACE=wlan0
+Environment=PINET_DNS_CLIENT=100.64.66.67
+Environment=PINET_DNS_FILTER_PORT=15353
+ExecStart=/usr/local/sbin/pinet-dns-watchdog

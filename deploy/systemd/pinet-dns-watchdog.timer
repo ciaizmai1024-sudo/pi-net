@@ -1,0 +1,10 @@
+[Unit]
+Description=Check PiNet DNS redirect safety every 30 seconds
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
