@@ -29,6 +29,7 @@ type ClientRule struct {
 	MAC           string `json:"mac"`
 	Access        Access `json:"access"`
 	BlockInternet bool   `json:"block_internet"`
+	Disabled      bool   `json:"disabled,omitempty"`
 }
 type Policy struct {
 	APMode APMode       `json:"ap_mode"`
@@ -42,8 +43,9 @@ type Decision struct {
 	InternetReason     string `json:"internet_reason"`
 }
 type Evaluator struct {
-	mode  APMode
-	rules map[string]ClientRule
+	mode   APMode
+	rules  map[string]ClientRule
+	policy Policy
 }
 
 func NewEvaluator(p Policy) (*Evaluator, error) {
@@ -73,17 +75,19 @@ func NewEvaluator(p Policy) (*Evaluator, error) {
 		if access != AccessDefault && access != AccessAllow && access != AccessDeny {
 			return nil, fmt.Errorf("invalid access action %q for %s", access, mac)
 		}
-		rules[mac] = ClientRule{MAC: mac, Access: access, BlockInternet: rule.BlockInternet}
+		rules[mac] = ClientRule{MAC: mac, Access: access, BlockInternet: rule.BlockInternet, Disabled: rule.Disabled}
 	}
-	return &Evaluator{mode: mode, rules: rules}, nil
+	normalized := make([]ClientRule, 0, len(rules))
+	for _, rule := range rules {
+		normalized = append(normalized, rule)
+	}
+	sort.Slice(normalized, func(i, j int) bool { return normalized[i].MAC < normalized[j].MAC })
+	return &Evaluator{mode: mode, rules: rules, policy: Policy{APMode: mode, Rules: normalized}}, nil
 }
 func (e *Evaluator) Policy() Policy {
-	rules := make([]ClientRule, 0, len(e.rules))
-	for _, rule := range e.rules {
-		rules = append(rules, rule)
-	}
-	sort.Slice(rules, func(i, j int) bool { return rules[i].MAC < rules[j].MAC })
-	return Policy{APMode: e.mode, Rules: rules}
+	rules := make([]ClientRule, len(e.policy.Rules))
+	copy(rules, e.policy.Rules)
+	return Policy{APMode: e.policy.APMode, Rules: rules}
 }
 
 func (e *Evaluator) Evaluate(rawMAC string) Decision {
@@ -92,6 +96,9 @@ func (e *Evaluator) Evaluate(rawMAC string) Decision {
 		return Decision{MAC: strings.ToLower(rawMAC), AssociationReason: "invalid_mac", InternetReason: "association_denied"}
 	}
 	rule, listed := e.rules[mac]
+	if listed && rule.Disabled {
+		listed = false
+	}
 	associationAllowed := true
 	reason := "default_open"
 	if listed && rule.Access == AccessDeny {

@@ -43,14 +43,14 @@ func main() {
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	var store *sqlite.Store
 	var metricStore storage.Metrics
-	var policyEvaluator *policy.Evaluator
+	var policyManager *policy.Manager
 	if cfg.PolicyFile != "" {
 		var err error
-		policyEvaluator, err = policy.Load(cfg.PolicyFile)
+		policyManager, err = policy.OpenManager(cfg.PolicyFile)
 		if err != nil {
 			return fmt.Errorf("load AP policy: %w", err)
 		}
-		logger.Info("AP policy loaded in dry-run mode", "rules", len(policyEvaluator.Policy().Rules))
+		logger.Info("AP policy loaded in dry-run mode", "rules", len(policyManager.Snapshot().Policy().Rules))
 	}
 	if cfg.DatabasePath != "" {
 		var err error
@@ -76,7 +76,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicy(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyEvaluator, logger)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicy(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, logger)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,

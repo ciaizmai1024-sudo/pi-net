@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-const maxPolicyFileBytes = 1 << 20
+const MaxPolicyFileBytes = 1 << 20
 
 // Load reads a local, private JSON policy file. It validates intent only and
 // never applies hostapd, firewall, routing, or DNS changes.
@@ -25,13 +25,13 @@ func Load(path string) (*Evaluator, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("policy path must be a regular file")
 	}
-	if info.Size() > maxPolicyFileBytes {
-		return nil, fmt.Errorf("policy file exceeds %d bytes", maxPolicyFileBytes)
+	if info.Size() > MaxPolicyFileBytes {
+		return nil, fmt.Errorf("policy file exceeds %d bytes", MaxPolicyFileBytes)
 	}
 	if info.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("policy file permissions must not grant group or other access")
 	}
-	decoder := json.NewDecoder(io.LimitReader(f, maxPolicyFileBytes+1))
+	decoder := json.NewDecoder(io.LimitReader(f, MaxPolicyFileBytes+1))
 	var raw json.RawMessage
 	if err := decoder.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("decode policy file: %w", err)

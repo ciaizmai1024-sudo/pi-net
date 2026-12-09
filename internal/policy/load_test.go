@@ -46,7 +46,7 @@ func TestLoadPolicyRequiresPrivateStrictJSON(t *testing.T) {
 
 func TestLoadPolicyEnforcesFileSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "large.json")
-	if err := os.WriteFile(path, []byte(strings.Repeat(" ", maxPolicyFileBytes+1)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Repeat(" ", MaxPolicyFileBytes+1)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(path); err == nil {

@@ -45,7 +45,7 @@ func NewHandlerWithHistory(host system.Provider, interfaces network.InterfacePro
 	return NewHandlerWithPolicy(host, interfaces, apClients, activeConnections, queries, history, nil, logger)
 }
 
-func NewHandlerWithPolicy(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, history storage.Metrics, policyEvaluator *policy.Evaluator, logger *slog.Logger) http.Handler {
+func NewHandlerWithPolicy(host system.Provider, interfaces network.InterfaceProvider, apClients clients.Provider, activeConnections connections.Provider, queries dns.Provider, history storage.Metrics, policyManager *policy.Manager, logger *slog.Logger) http.Handler {
 	if isNilProvider(host) {
 		host = nil
 	}
@@ -87,8 +87,9 @@ func NewHandlerWithPolicy(host system.Provider, interfaces network.InterfaceProv
 	if history != nil {
 		mux.HandleFunc("GET /api/history", historyHandler(history, logger))
 	}
-	if policyEvaluator != nil {
-		mux.HandleFunc("GET /api/policy/preview", policyPreviewHandler(policyEvaluator, logger))
+	if policyManager != nil {
+		mux.HandleFunc("GET /api/policy/preview", policyPreviewHandler(policyManager, logger))
+		mux.HandleFunc("PUT /api/policy", policyUpdateHandler(policyManager, logger))
 	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -97,7 +98,7 @@ func NewHandlerWithPolicy(host system.Provider, interfaces network.InterfaceProv
 	})
 	// Bound concurrent long-lived streams to limit local resource consumption.
 	streams := make(chan struct{}, 32)
-	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries, history != nil, policyEvaluator != nil))
+	mux.HandleFunc("GET /api/dashboard", dashboardHandler(host != nil, interfaces != nil, apClients != nil, activeConnections != nil, queries, history != nil, policyManager != nil))
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case streams <- struct{}{}:

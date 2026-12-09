@@ -29,6 +29,22 @@ func TestAllowListDefaultsToDenyAndSupportsInternetOnlyBlock(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+func TestDisabledEntriesHaveNoEffectInBothModes(t *testing.T) {
+	for _, test := range []struct {
+		mode            APMode
+		access          Access
+		wantAssociation bool
+	}{{ModeOpen, AccessDeny, true}, {ModeAllowList, AccessAllow, false}} {
+		e, err := NewEvaluator(Policy{APMode: test.mode, Rules: []ClientRule{{MAC: "02:11:22:33:44:55", Access: test.access, Disabled: true, BlockInternet: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := e.Evaluate("02:11:22:33:44:55")
+		if d.AssociationAllowed != test.wantAssociation || d.InternetAllowed != test.wantAssociation {
+			t.Fatalf("mode=%s decision=%+v", test.mode, d)
+		}
+	}
+}
 func TestPolicyValidationAndNormalization(t *testing.T) {
 	if _, err := NewEvaluator(Policy{APMode: "unknown"}); err == nil {
 		t.Fatal("invalid mode accepted")
