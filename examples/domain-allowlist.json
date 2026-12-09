@@ -1,0 +1,191 @@
+{
+  "ap_mode": "open",
+  "rules": [],
+  "domain_mode": "allowlist",
+  "domain_rules": [
+    {
+      "domain": "nav-prd-maps.tesla.cn",
+      "match_type": "exact"
+    },
+    {
+      "domain": "api.map.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "lc.map.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "newvector.map.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "newclient.map.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "mapapip0.bdimg.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "automap0.bdimg.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "baidunavi.cdn.bcebos.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "enlargeroad-view.su.bcebos.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "route.map.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "tracknavi.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "lbsnavi.cdn.bcebos.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "itsmap3.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "app.navi.baidu.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "www.tesla.cn",
+      "match_type": "exact"
+    },
+    {
+      "domain": "tesla.cn",
+      "match_type": "exact"
+    },
+    {
+      "domain": "www.tesla.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "tesla.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "connman.vn.cloud.tesla.cn",
+      "match_type": "exact"
+    },
+    {
+      "domain": "*.music.126.net",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "openapi.music.163.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "*.163.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.126.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "api.music.apple.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "play.itunes.apple.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "aod-ssl.itunes.apple.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "is1-ssl.mzstatic.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "*.music.apple.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.itunes.apple.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.mzstatic.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.aaplimg.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.applemusic.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.itunes-apple.com.akadns.net",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "is1-ssl.mzstatic.com.download.ks-cdn.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "g-page-quic.gslb.ksyuncdn.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "g-page-quic-yebinnet.gslb.yebinnet.com",
+      "match_type": "exact"
+    },
+    {
+      "domain": "*.ks-cdn.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.ksyuncdn.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.yebinnet.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.amap.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "858144.xyz",
+      "match_type": "exact"
+    },
+    {
+      "domain": "*.alicdn.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.ktvsky.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.alipay.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "*.alipayobjects.com",
+      "match_type": "wildcard"
+    },
+    {
+      "domain": "webapi.amap.com",
+      "match_type": "exact"
+    }
+  ]
+}

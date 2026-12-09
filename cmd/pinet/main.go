@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"pinet/internal/api"
 	"pinet/internal/config"
 	"pinet/internal/dnsfilter"
+	"pinet/internal/firewall"
 	"pinet/internal/policy"
 	"pinet/internal/storage"
 	"pinet/internal/telemetry"
@@ -96,7 +99,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("AP MAC association enforcement active", "mode", policyManager.Snapshot().Policy().APMode, "rules", len(policyManager.Snapshot().Policy().Rules))
 	}
 	var domainFilter *dnsfilter.Server
-	var dnsRedirect *linux.DNSRedirect
+	var dnsRedirect firewall.Provider
 	if cfg.EnforceDomains {
 		var err error
 		domainFilter, err = dnsfilter.New(policyManager, cfg.DomainFilterUpstreams)
@@ -106,7 +109,21 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if err = domainFilter.Listen(cfg.DomainFilterAddress); err != nil {
 			return err
 		}
-		dnsRedirect = linux.NewDNSRedirect(cfg.APInterface, cfg.DomainFilterCIDR, domainFilterPort(cfg.DomainFilterAddress))
+		if cfg.FirewallBackend == "nft" {
+			prefix, parseErr := netip.ParsePrefix(cfg.DomainFilterCIDR)
+			if parseErr != nil {
+				domainFilter.Close()
+				return fmt.Errorf("invalid nft client prefix: %w", parseErr)
+			}
+			port, parseErr := strconv.ParseUint(domainFilterPort(cfg.DomainFilterAddress), 10, 16)
+			if parseErr != nil {
+				domainFilter.Close()
+				return fmt.Errorf("invalid nft listener port: %w", parseErr)
+			}
+			dnsRedirect = &linux.NFTDNSRedirect{Interface: cfg.APInterface, Table: "pinet", IPv4Prefix: prefix, Port: uint16(port)}
+		} else {
+			dnsRedirect = linux.NewDNSRedirect(cfg.APInterface, cfg.DomainFilterCIDR, domainFilterPort(cfg.DomainFilterAddress))
+		}
 		if err = dnsRedirect.Apply(ctx); err != nil {
 			domainFilter.Close()
 			return fmt.Errorf("install AP DNS redirect: %w", err)

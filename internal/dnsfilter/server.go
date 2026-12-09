@@ -19,13 +19,20 @@ type PolicyProvider interface {
 	Snapshot() *policy.Evaluator
 }
 
+// AddressAuthorizer installs DNS-derived destinations before a response is sent.
+// Implementations must complete the whole update or return an error.
+type AddressAuthorizer interface {
+	Authorize(context.Context, []ResolvedAddress) error
+}
+
 type Server struct {
-	policy    PolicyProvider
-	upstreams []string
-	udp       net.PacketConn
-	tcp       net.Listener
-	closeOnce sync.Once
-	sem       chan struct{}
+	policy     PolicyProvider
+	upstreams  []string
+	udp        net.PacketConn
+	tcp        net.Listener
+	closeOnce  sync.Once
+	sem        chan struct{}
+	authorizer AddressAuthorizer
 }
 
 func New(policyProvider PolicyProvider, upstreams []string) (*Server, error) {
@@ -42,6 +49,10 @@ func New(policyProvider PolicyProvider, upstreams []string) (*Server, error) {
 	}
 	return &Server{policy: policyProvider, upstreams: append([]string(nil), upstreams...), sem: make(chan struct{}, 256)}, nil
 }
+
+// SetAddressAuthorizer configures the destination authorization hook. It must
+// be called before Serve; nil leaves DNS-only operation unchanged.
+func (s *Server) SetAddressAuthorizer(a AddressAuthorizer) { s.authorizer = a }
 
 // Listen opens UDP and TCP sockets before callers install a DNS redirect rule.
 func (s *Server) Listen(address string) error {
@@ -174,6 +185,25 @@ func (s *Server) Process(ctx context.Context, query []byte) []byte {
 	response, err := s.forward(ctx, query)
 	if err != nil {
 		return makeResponse(header, questions, dnsmessage.RCodeServerFailure)
+	}
+	if s.authorizer != nil {
+		var parser dnsmessage.Parser
+		upstreamHeader, parseErr := parser.Start(response)
+		if parseErr != nil {
+			return makeResponse(header, questions, dnsmessage.RCodeServerFailure)
+		}
+		if upstreamHeader.RCode != dnsmessage.RCodeSuccess {
+			return response
+		}
+		addresses, err := AnswerAddresses(response)
+		if err != nil {
+			return makeResponse(header, questions, dnsmessage.RCodeServerFailure)
+		}
+		if len(addresses) > 0 {
+			if err := s.authorizer.Authorize(ctx, addresses); err != nil {
+				return makeResponse(header, questions, dnsmessage.RCodeServerFailure)
+			}
+		}
 	}
 	return response
 }

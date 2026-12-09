@@ -15,7 +15,7 @@ type DNSRedirect struct {
 	CIDR      string
 	Port      string
 	run       firewallCommand
-	applied   bool
+	owned     map[string]bool
 }
 
 func NewDNSRedirect(iface, cidr, port string) *DNSRedirect {
@@ -40,7 +40,10 @@ func (d *DNSRedirect) Apply(ctx context.Context) error {
 	if d.run == nil {
 		d.run = runIPTables
 	}
-	addedUDP := false
+	if d.owned == nil {
+		d.owned = make(map[string]bool)
+	}
+	var added []string
 	for _, proto := range []string{"udp", "tcp"} {
 		rule := d.rules(proto)
 		check := append([]string{"-w", "-t", "nat", "-C", "PREROUTING"}, rule...)
@@ -49,16 +52,16 @@ func (d *DNSRedirect) Apply(ctx context.Context) error {
 		}
 		insert := append([]string{"-w", "-t", "nat", "-I", "PREROUTING", "1"}, rule...)
 		if err := d.run(ctx, insert...); err != nil {
-			if addedUDP {
-				_ = d.remove(ctx, "udp")
+			for _, owned := range added {
+				if d.remove(context.Background(), owned) == nil {
+					delete(d.owned, owned)
+				}
 			}
 			return fmt.Errorf("install DNS redirect for %s: %w", proto, err)
 		}
-		if proto == "udp" {
-			addedUDP = true
-		}
+		d.owned[proto] = true
+		added = append(added, proto)
 	}
-	d.applied = true
 	return nil
 }
 
@@ -68,14 +71,17 @@ func (d *DNSRedirect) remove(ctx context.Context, proto string) error {
 }
 
 func (d *DNSRedirect) Close() error {
-	if !d.applied {
-		return nil
-	}
-	d.applied = false
 	var first error
 	for _, proto := range []string{"tcp", "udp"} {
-		if err := d.remove(context.Background(), proto); err != nil && first == nil {
-			first = err
+		if !d.owned[proto] {
+			continue
+		}
+		if err := d.remove(context.Background(), proto); err != nil {
+			if first == nil {
+				first = err
+			}
+		} else {
+			delete(d.owned, proto)
 		}
 	}
 	return first
