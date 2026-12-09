@@ -213,7 +213,7 @@ func (e *Evaluator) EvaluateDomain(raw string) DomainDecision {
 		hit := false
 		switch rule.MatchType {
 		case DomainExact:
-			hit = domain == rule.Domain || strings.HasSuffix(domain, "."+rule.Domain)
+			hit = domain == rule.Domain
 		case DomainWildcard:
 			hit, _ = path.Match(rule.Domain, domain)
 		case DomainRegex:

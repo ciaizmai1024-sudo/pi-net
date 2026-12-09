@@ -12,7 +12,7 @@
   UDP 与 TCP 的 53 端口重定向到 `15353`；规则带 `pinet-domain-filter-{udp,tcp}` 注释。
 - 域名策略：`/var/lib/pinet/policy.json` 的 `domain_mode`（当前 `allowlist`）与 `domain_rules`，
   通过 Web 页面（SSH 隧道 `ssh -L 18081:127.0.0.1:18080 root@<pi>` → `http://127.0.0.1:18081`）
-  保存后立即对新 DNS 请求生效。
+  保存后立即对新 DNS 请求生效。2026-12-10 将 exact 改为只匹配完整主机名（无 `*` 不放行子域）；需要子域时必须显式 wildcard。
 - 决策日志：`journalctl -u pinet-domain-filter.service | grep "DNS decision"` 给出允许与阻断记录。
 
 ## 回滚
@@ -40,5 +40,4 @@
 
 - 直接 IP 访问、已缓存 DNS、DoH/DoT/QUIC、ECH 仍可绕过 DNS 过滤。
 - 共享 CDN IP 上的其他域名无法在 IP 层区分（出口控制属于 V0.2，未实现）。
-- 隔离回滚测试曾在宿主文件系统上执行 `pinet-dns-disable`，误删 `/var/lib/pinet/dns-enforce`
-  一次，导致重启后过滤关闭约 4 分钟；已重新启用。今后该测试须在隔离挂载点内运行。
+- 2026-12-10 发现高流量 IPv4 TCP 流 `100.64.66.67:55166 → 36.150.244.216:80`，5 秒抓包约 3.5 MB；精确删除该流。该 endpoint 还有独立 TCP/443 会话，随后按车主要求移除车机至 `36.150.244.216` 的现有 conntrack flows。

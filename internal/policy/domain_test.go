@@ -2,7 +2,7 @@ package policy
 
 import "testing"
 
-func TestDomainBlacklistDefaultsToAllowAndMatchesSubdomains(t *testing.T) {
+func TestDomainExactMatchesOnlyTheExactHost(t *testing.T) {
 	e, err := NewEvaluator(Policy{DomainRules: []DomainRule{{Domain: "Example.COM."}}})
 	if err != nil {
 		t.Fatal(err)
@@ -10,14 +10,13 @@ func TestDomainBlacklistDefaultsToAllowAndMatchesSubdomains(t *testing.T) {
 	if e.Policy().DomainMode != DomainBlacklist {
 		t.Fatalf("default mode=%s", e.Policy().DomainMode)
 	}
-	for _, domain := range []string{"example.com", "www.example.com"} {
-		d := e.EvaluateDomain(domain)
-		if d.Allowed || d.MatchedRule != "example.com" {
-			t.Fatalf("%s: %+v", domain, d)
-		}
+	if d := e.EvaluateDomain("example.com"); d.Allowed || d.MatchedRule != "example.com" {
+		t.Fatalf("exact host: %+v", d)
 	}
-	if d := e.EvaluateDomain("notexample.com"); !d.Allowed {
-		t.Fatalf("suffix collision: %+v", d)
+	for _, domain := range []string{"www.example.com", "notexample.com"} {
+		if d := e.EvaluateDomain(domain); !d.Allowed {
+			t.Fatalf("exact rule overmatched %s: %+v", domain, d)
+		}
 	}
 	if d := e.EvaluateDomain("other.net"); !d.Allowed || d.Reason != "not_blacklisted" {
 		t.Fatalf("default decision: %+v", d)
@@ -35,8 +34,11 @@ func TestDomainAllowlistAndDisabledEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := e.EvaluateDomain("sub.allowed.example"); !d.Allowed {
-		t.Fatalf("allowed subdomain: %+v", d)
+	if d := e.EvaluateDomain("allowed.example"); !d.Allowed {
+		t.Fatalf("allowed exact host: %+v", d)
+	}
+	if d := e.EvaluateDomain("sub.allowed.example"); d.Allowed {
+		t.Fatalf("exact entry must not allow subdomain: %+v", d)
 	}
 	if d := e.EvaluateDomain("paused.example"); d.Allowed || d.Reason != "not_allowlisted" {
 		t.Fatalf("disabled entry: %+v", d)

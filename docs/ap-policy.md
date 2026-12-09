@@ -48,11 +48,11 @@ DNS redirect 只应用于匹配的 AP 接口和客户端 IPv4 CIDR，不会改�
 - `allowlist`：未明确 `access: allow` 的客户端默认拒绝 AP 接入；`access: deny` 仍显式拒绝。
 - `block_internet: true` 表示希望阻断该客户端的 WAN 出口，同时保留允许的 AP 接入。
 - MAC 规则的 `disabled: true` 暂停该条规则；allowlist 中被停用的 allow 条目会回到默认拒绝，open 模式中被停用的 deny 条目会回到默认允许。
-- `domain_mode: blacklist` 表示仅阻断 `domain_rules` 中启用的域名；`allowlist` 表示仅允许列表中启用的域名，其余域名模拟为阻断。域名规则会匹配本域及其子域；`disabled: true` 停用该条域名规则。
+- `domain_mode: blacklist` 表示仅阻断 `domain_rules` 中启用的域名；`allowlist` 表示仅允许列表中启用的域名，其余域名模拟为阻断。`exact` 只匹配完整主机名；`wildcard`/`regex` 按各自模式匹配。`disabled: true` 停用该条域名规则。
 
 网站名单对所有 AP 客户端共享。启用 DNS enforcement 后名单实际作用于 AP 的 TCP/UDP 53 查询。`match_type` 支持：
 
-- `exact`（默认）：域名本身及子域名，如 `example.com`。
+- `exact`（默认）：只匹配完整主机名，如 `example.com` 不会匹配 `www.example.com`。需要匹配子域时，显式使用 `wildcard`（例如 `*.example.com`）；正则规则使用 Go RE2。
 - `wildcard`：Go `path.Match` 通配符，如 `*.example.com`、`ads?.example.net`。
 - `regex`：Go RE2 正则，如 `^ads[0-9]+\\.example\\.com$`；按大小写不敏感方式匹配 DNS 主机名。
 

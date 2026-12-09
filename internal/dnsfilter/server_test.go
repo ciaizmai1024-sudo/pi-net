@@ -130,7 +130,7 @@ func TestDNSFilterBlocksAndForwardsUsingLivePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked := server.Process(context.Background(), makeQuery(t, "www.blocked.example"))
+	blocked := server.Process(context.Background(), makeQuery(t, "blocked.example"))
 	h, qs, err := parseQuestions(blocked)
 	if err != nil || h.RCode != dnsmessage.RCodeNameError || len(qs) != 1 {
 		t.Fatalf("blocked reply header=%+v questions=%d err=%v", h, len(qs), err)
@@ -153,10 +153,15 @@ func TestDNSFilterBlocksAndForwardsUsingLivePolicy(t *testing.T) {
 	if err != nil || h.RCode != dnsmessage.RCodeNameError {
 		t.Fatalf("allowlist miss header=%+v err=%v", h, err)
 	}
-	allowed = server.Process(context.Background(), makeQuery(t, "sub.allowed.example"))
+	allowed = server.Process(context.Background(), makeQuery(t, "allowed.example"))
 	h, _, err = parseQuestions(allowed)
 	if err != nil || h.RCode != dnsmessage.RCodeSuccess {
 		t.Fatalf("allowlist hit header=%+v err=%v", h, err)
+	}
+	blocked = server.Process(context.Background(), makeQuery(t, "sub.allowed.example"))
+	h, _, err = parseQuestions(blocked)
+	if err != nil || h.RCode != dnsmessage.RCodeNameError {
+		t.Fatalf("exact allowlist rule must not allow subdomain: header=%+v err=%v", h, err)
 	}
 }
 
