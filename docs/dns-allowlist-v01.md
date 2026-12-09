@@ -24,9 +24,14 @@
 
 ## 已验证（2026-12-09，真实车机）
 
-- 车机 `100.64.66.67`：UDP 重定向计数 31；允许 `iot202.music.126.net`（通配符 `*.music.126.net`）、
-  `858144.xyz`；阻断 `www.baidu.com`、`www.douyin.com`、`google.com`、`gw.tai.qq.com`、
-  `longcloud.weixin.com`（NXDOMAIN）。
+- 车主在车机上确认：`www.baidu.com` 打不开，白名单内服务可用。
+- UDP 重定向计数 78 包；允许 `nav-prd-maps.tesla.cn`、`tesla.cn`、`www.tesla.cn`、
+  `assets-tcl.tesla.com`、`*.vn.cloud.tesla.cn`（`str02-prd`、`telemetry-prd`）、
+  `iot102/iot202.music.126.net`、`openapi.music.163.com`、`858144.xyz`；
+  阻断 `www.baidu.com`(19)、`baidu.com`(16)、`gw.tai.qq.com`(8)、`www.douyin.com`(6)、
+  `google.com`(3)、`longcloud/shortcloud.weixin.com`（NXDOMAIN）。
+- 早前抽样：`iot202.music.126.net`、`858144.xyz` 允许；`www.baidu.com`、`www.douyin.com`、
+  `google.com`、`gw.tai.qq.com`、`longcloud.weixin.com` 阻断。
 - 其他客户端不受影响：iPhone `100.64.66.174` 仍有 53 端口会话与大量 443/80 连接。
 - 隔离命名空间测试：白名单域名 NOERROR、非白名单 NXDOMAIN、第二个客户端未被重定向；
   回滚脚本在隔离环境删除自身 UDP/TCP 规则并保留其他服务规则，重复执行安全。
