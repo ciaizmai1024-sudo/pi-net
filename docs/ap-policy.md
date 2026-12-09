@@ -13,6 +13,10 @@
 ```json
 {
   "ap_mode": "allowlist",
+  "domain_mode": "blacklist",
+  "domain_rules": [
+    {"domain": "social.example", "disabled": false}
+  ],
   "rules": [
     {"mac": "02:00:00:00:00:01", "access": "allow", "block_internet": false},
     {"mac": "02:00:00:00:00:02", "access": "allow", "block_internet": true},
@@ -21,11 +25,14 @@
 }
 ```
 
-`ap_mode` 可为 `open` 或 `allowlist`：
+客户端准入 `ap_mode` 可为 `open` 或 `allowlist`；网站域名过滤模式 `domain_mode` 默认 `blacklist`，可设为 `allowlist`。
 
 - `open`：未列出的客户端默认允许 AP 接入；`access: deny` 是黑名单，`access: allow` 显式允许。
 - `allowlist`：未明确 `access: allow` 的客户端默认拒绝 AP 接入；`access: deny` 仍显式拒绝。
 - `block_internet: true` 表示希望阻断该客户端的 WAN 出口，同时保留允许的 AP 接入。
-- `disabled: true` 暂停该条规则；allowlist 中被停用的 allow 条目会回到默认拒绝，open 模式中被停用的 deny 条目会回到默认允许。将来执行层必须精确区分 WAN 与本地 LAN，否则会错误阻断内网访问。
+- MAC 规则的 `disabled: true` 暂停该条规则；allowlist 中被停用的 allow 条目会回到默认拒绝，open 模式中被停用的 deny 条目会回到默认允许。
+- `domain_mode: blacklist` 表示仅阻断 `domain_rules` 中启用的域名；`allowlist` 表示仅允许列表中启用的域名，其余域名模拟为阻断。域名规则会匹配本域及其子域；`disabled: true` 停用该条域名规则。
+
+网站名单对所有 AP 客户端共享。来源是可见的 DNS 查询/连接域名推断，仅为 host/domain，不是完整 URL，也看不到 HTTPS 路径；DoH/DoT 等不可观测。**上述 allow/deny/block 现在都只是 dry-run，不会在设备上生效。**
 
 策略按 MAC 匹配。客户端 MAC 随机化或更换会使规则失配；MAC 不是强身份凭据。Allowlist 默认拒绝存在把管理终端锁在 AP 外的风险。真实 enforcement 前仍需单独设计 dry-run diff、事务/回滚、IPv4/IPv6 一致性、LAN/WAN 识别和故障保护；不得直接清空或重写设备防火墙规则。

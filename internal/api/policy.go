@@ -20,12 +20,19 @@ type policyRulePreview struct {
 	Disabled      bool            `json:"disabled,omitempty"`
 	Decision      policy.Decision `json:"decision"`
 }
+type domainRulePreview struct {
+	Domain   string                `json:"domain"`
+	Disabled bool                  `json:"disabled,omitempty"`
+	Decision policy.DomainDecision `json:"decision"`
+}
 type policyPreview struct {
 	Mode        policy.APMode       `json:"ap_mode"`
+	DomainMode  policy.DomainMode   `json:"domain_mode"`
 	Enforced    bool                `json:"enforced"`
 	Enforcement string              `json:"enforcement"`
 	Editable    bool                `json:"editable"`
 	Rules       []policyRulePreview `json:"rules"`
+	DomainRules []domainRulePreview `json:"domain_rules"`
 }
 
 func policyPreviewHandler(manager *policy.Manager, logger *slog.Logger) http.HandlerFunc {
@@ -67,12 +74,16 @@ func policyUpdateHandler(manager *policy.Manager, logger *slog.Logger) http.Hand
 func writePolicyPreview(w http.ResponseWriter, evaluator *policy.Evaluator, editable bool, logger *slog.Logger) {
 	configured := evaluator.Policy()
 	rows := make([]policyRulePreview, 0, len(configured.Rules))
+	domainRows := make([]domainRulePreview, 0, len(configured.DomainRules))
+	for _, rule := range configured.DomainRules {
+		domainRows = append(domainRows, domainRulePreview{Domain: rule.Domain, Disabled: rule.Disabled, Decision: evaluator.EvaluateDomain(rule.Domain)})
+	}
 	for _, rule := range configured.Rules {
 		rows = append(rows, policyRulePreview{MAC: rule.MAC, Access: rule.Access, BlockInternet: rule.BlockInternet, Disabled: rule.Disabled, Decision: evaluator.Evaluate(rule.MAC)})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(policyPreview{Mode: configured.APMode, Enforced: false, Enforcement: "dry_run_only", Editable: editable, Rules: rows}); err != nil {
+	if err := json.NewEncoder(w).Encode(policyPreview{Mode: configured.APMode, DomainMode: configured.DomainMode, Enforced: false, Enforcement: "dry_run_only", Editable: editable, Rules: rows, DomainRules: domainRows}); err != nil {
 		logger.Warn("write policy preview", "error", err)
 	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestPolicyPreviewIsExplicitlyNotEnforced(t *testing.T) {
-	manager, err := policy.NewMemoryManager(policy.Policy{APMode: policy.ModeAllowList, Rules: []policy.ClientRule{{MAC: "02:11:22:33:44:55", Access: policy.AccessAllow, BlockInternet: true}}})
+	manager, err := policy.NewMemoryManager(policy.Policy{APMode: policy.ModeAllowList, Rules: []policy.ClientRule{{MAC: "02:11:22:33:44:55", Access: policy.AccessAllow, BlockInternet: true}}, DomainMode: policy.DomainBlacklist, DomainRules: []policy.DomainRule{{Domain: "blocked.example"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestPolicyPreviewIsExplicitlyNotEnforced(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || got.Enforced || got.Enforcement != "dry_run_only" || got.Mode != policy.ModeAllowList || got.DomainMode != policy.DomainBlacklist || len(got.DomainRules) != 1 || got.DomainRules[0].Decision.Allowed || len(got.Rules) != 1 || !got.Rules[0].Decision.AssociationAllowed || got.Rules[0].Decision.InternetAllowed {
 		t.Fatalf("status=%d policy=%+v", w.Code, got)
 	}
 }
@@ -65,7 +65,7 @@ func TestPolicyUpdateIsLoopbackOnlyAndPersistsAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewHandlerWithPolicy(nil, nil, nil, nil, nil, nil, manager, nil)
-	body := `{"ap_mode":"allowlist","rules":[{"mac":"02:11:22:33:44:55","access":"allow","block_internet":true,"disabled":false}]}`
+	body := `{"ap_mode":"allowlist","domain_mode":"allowlist","domain_rules":[{"domain":"trusted.example","disabled":false}],"rules":[{"mac":"02:11:22:33:44:55","access":"allow","block_internet":true,"disabled":false}]}`
 	remote := httptest.NewRequest(http.MethodPut, "/api/policy", strings.NewReader(body))
 	remote.Header.Set("Content-Type", "application/json")
 	remote.RemoteAddr = "172.22.22.20:5000"
@@ -100,7 +100,7 @@ func TestPolicyUpdateIsLoopbackOnlyAndPersistsAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := reloaded.Snapshot().Policy()
-	if snapshot.APMode != policy.ModeAllowList || len(snapshot.Rules) != 1 || !snapshot.Rules[0].BlockInternet || snapshot.Rules[0].Disabled {
+	if snapshot.APMode != policy.ModeAllowList || len(snapshot.Rules) != 1 || !snapshot.Rules[0].BlockInternet || snapshot.Rules[0].Disabled || snapshot.DomainMode != policy.DomainAllowList || len(snapshot.DomainRules) != 1 || snapshot.DomainRules[0].Domain != "trusted.example" {
 		t.Fatalf("persisted=%+v", snapshot)
 	}
 	bad := httptest.NewRequest(http.MethodPut, "/api/policy", strings.NewReader(`{"ap_mode":"open","rules":[{"mac":"broken"}]}`))
