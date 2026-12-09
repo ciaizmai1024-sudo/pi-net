@@ -29,7 +29,7 @@ func (p oneClientProvider) Clients(context.Context) ([]clients.Client, error) { 
 func TestConntrackFiltersToActiveAPClients(t *testing.T) {
 	client := clients.Client{MAC: "02:11:22:33:44:55", IPv4: "100.64.66.20", IPv6: []string{"fd00::20"}}
 	flows := []conntrack.Flow{
-		{TupleOrig: conntrack.Tuple{IP: conntrack.IPTuple{SourceAddress: netip.MustParseAddr("100.64.66.20"), DestinationAddress: netip.MustParseAddr("203.0.113.8")}, Proto: conntrack.ProtoTuple{Protocol: 6, DestinationPort: 443}}, TupleReply: conntrack.Tuple{}, CountersOrig: conntrack.Counter{Bytes: 123}, CountersReply: conntrack.Counter{Bytes: 456}, Status: conntrack.StatusSrcNAT, ProtoInfo: conntrack.ProtoInfo{TCP: &conntrack.ProtoInfoTCP{State: 3}}},
+		{TupleOrig: conntrack.Tuple{IP: conntrack.IPTuple{SourceAddress: netip.MustParseAddr("100.64.66.20"), DestinationAddress: netip.MustParseAddr("203.0.113.8")}, Proto: conntrack.ProtoTuple{Protocol: 6, DestinationPort: 443}}, TupleReply: conntrack.Tuple{}, CountersOrig: conntrack.Counter{Bytes: 123, Packets: 2}, CountersReply: conntrack.Counter{Bytes: 456, Packets: 3}, Status: conntrack.StatusSrcNAT, ProtoInfo: conntrack.ProtoInfo{TCP: &conntrack.ProtoInfoTCP{State: 3}}},
 		{TupleOrig: conntrack.Tuple{IP: conntrack.IPTuple{SourceAddress: netip.MustParseAddr("172.22.22.5"), DestinationAddress: netip.MustParseAddr("203.0.113.9")}, Proto: conntrack.ProtoTuple{Protocol: 17, DestinationPort: 53}}},
 		{TupleOrig: conntrack.Tuple{IP: conntrack.IPTuple{SourceAddress: netip.MustParseAddr("fd00::20"), DestinationAddress: netip.MustParseAddr("2001:db8::53")}, Proto: conntrack.ProtoTuple{Protocol: 58}}},
 	}
@@ -43,7 +43,7 @@ func TestConntrackFiltersToActiveAPClients(t *testing.T) {
 		t.Fatalf("connections=%+v", got)
 	}
 	c := got[0]
-	if c.ClientMAC != client.MAC || c.Protocol != "TCP" || c.DestinationPort != 443 || c.UploadBytes != 123 || c.DownloadBytes != 456 || c.State != "ESTABLISHED" || !c.NAT {
+	if c.ClientMAC != client.MAC || c.Protocol != "TCP" || c.DestinationPort != 443 || c.UploadBytes != 123 || c.DownloadBytes != 456 || c.UploadPackets != 2 || c.DownloadPackets != 3 || !c.ByteCountersAvailable || c.State != "ESTABLISHED" || !c.NAT {
 		t.Fatalf("%+v", c)
 	}
 	if got[1].ClientIP != "fd00::20" || got[1].ClientMAC != client.MAC {

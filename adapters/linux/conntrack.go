@@ -75,7 +75,7 @@ func (p ConntrackProvider) Connections(ctx context.Context) ([]connections.Conne
 		if !ok {
 			continue
 		}
-		item := connections.Connection{ClientMAC: mac, ClientIP: tuple.IP.SourceAddress.String(), DestinationIP: tuple.IP.DestinationAddress.String(), Protocol: protocolName(tuple.Proto.Protocol), SourcePort: tuple.Proto.SourcePort, DestinationPort: tuple.Proto.DestinationPort, State: flowState(flow), UploadBytes: flow.CountersOrig.Bytes, DownloadBytes: flow.CountersReply.Bytes, NAT: flow.Status&conntrack.StatusNATMask != 0}
+		item := connections.Connection{ClientMAC: mac, ClientIP: tuple.IP.SourceAddress.String(), DestinationIP: tuple.IP.DestinationAddress.String(), Protocol: protocolName(tuple.Proto.Protocol), SourcePort: tuple.Proto.SourcePort, DestinationPort: tuple.Proto.DestinationPort, State: flowState(flow), UploadBytes: flow.CountersOrig.Bytes, DownloadBytes: flow.CountersReply.Bytes, UploadPackets: flow.CountersOrig.Packets, DownloadPackets: flow.CountersReply.Packets, ByteCountersAvailable: flow.CountersOrig.Packets > 0 || flow.CountersReply.Packets > 0, NAT: flow.Status&conntrack.StatusNATMask != 0}
 		result = append(result, item)
 	}
 	sort.Slice(result, func(i, j int) bool {

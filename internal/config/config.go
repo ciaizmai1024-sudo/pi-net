@@ -21,6 +21,7 @@ type Config struct {
 	HostapdCLI            string
 	DHCPLeaseFile         string
 	DNSCaptureInterface   string
+	ConntrackAccounting   bool
 	PolicyFile            string
 	EnforceDomains        bool
 	DNSFilterOnly         bool
@@ -49,6 +50,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
 	fs.StringVar(&c.DHCPLeaseFile, "dhcp-lease-file", "", "optional dnsmasq IPv4 lease file to enrich online AP clients")
 	fs.StringVar(&c.DNSCaptureInterface, "dns-capture-interface", "", "opt-in interface for bounded DNS UDP query metadata capture (requires CAP_NET_RAW)")
+	fs.BoolVar(&c.ConntrackAccounting, "conntrack-accounting", false, "opt-in Linux conntrack per-flow byte/packet accounting (temporarily changes a sysctl)")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
 	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
 	fs.BoolVar(&c.DNSFilterOnly, "dns-filter-only", false, "start DNS filter without installing a redirect (testing)")

@@ -53,6 +53,18 @@ func domainFilterPort(address string) string {
 }
 
 func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	if cfg.ConntrackAccounting {
+		accounting := &linux.ConntrackAccounting{}
+		if err := accounting.Start(); err != nil {
+			return err
+		}
+		defer func() {
+			if err := accounting.Close(); err != nil {
+				logger.Error("restore conntrack accounting setting", "error", err)
+			}
+		}()
+		logger.Info("conntrack flow byte/packet accounting enabled", "scope", "kernel namespace", "packet_policy_changed", false)
+	}
 	var store *sqlite.Store
 	var metricStore storage.Metrics
 	var policyManager *policy.Manager
