@@ -215,12 +215,19 @@ func parseDNSAnswerIPs(parser *dnsmessage.Parser, isResponse bool, questionCount
 		return nil
 	}
 	records := make([]dns.AnswerIP, 0)
+	var cnameTTL uint32
+	hasCNAME := false
 	for i := 0; i < 64; i++ {
 		record, err := parser.Answer()
 		if err != nil {
 			break
 		}
 		switch body := record.Body.(type) {
+		case *dnsmessage.CNAMEResource:
+			if !hasCNAME || record.Header.TTL < cnameTTL {
+				cnameTTL = record.Header.TTL
+			}
+			hasCNAME = true
 		case *dnsmessage.AResource:
 			addr := netip.AddrFrom4(body.A)
 			if !addr.IsUnspecified() && !addr.IsMulticast() {
@@ -230,6 +237,13 @@ func parseDNSAnswerIPs(parser *dnsmessage.Parser, isResponse bool, questionCount
 			addr := netip.AddrFrom16(body.AAAA)
 			if !addr.IsUnspecified() && !addr.IsMulticast() {
 				records = append(records, dns.AnswerIP{IP: addr.String(), TTL: record.Header.TTL})
+			}
+		}
+	}
+	if hasCNAME {
+		for i := range records {
+			if records[i].TTL > cnameTTL {
+				records[i].TTL = cnameTTL
 			}
 		}
 	}
