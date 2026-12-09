@@ -23,6 +23,7 @@ type Config struct {
 	DNSCaptureInterface   string
 	PolicyFile            string
 	EnforceDomains        bool
+	DNSFilterOnly         bool
 	FirewallBackend       string
 	EnforceMAC            bool
 	DomainFilterAddress   string
@@ -49,6 +50,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.DNSCaptureInterface, "dns-capture-interface", "", "opt-in interface for bounded DNS UDP query metadata capture (requires CAP_NET_RAW)")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
 	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
+	fs.BoolVar(&c.DNSFilterOnly, "dns-filter-only", false, "start DNS filter without installing a redirect (testing)")
 	fs.StringVar(&c.FirewallBackend, "firewall-backend", "iptables", "DNS redirect backend: iptables or experimental nft")
 	fs.BoolVar(&c.EnforceMAC, "enforce-mac", false, "enforce AP MAC association policy through hostapd ACL")
 	fs.StringVar(&c.DomainFilterAddress, "domain-filter-address", "100.64.66.1:15353", "exact AP IP:port for the domain filtering DNS proxy")
@@ -106,7 +108,10 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	if c.FirewallBackend != "iptables" && c.FirewallBackend != "nft" {
 		return Config{}, errors.New("invalid firewall backend")
 	}
-	if c.EnforceDomains {
+	if c.EnforceDomains && c.DNSFilterOnly {
+		return Config{}, errors.New("-enforce-domains and -dns-filter-only are mutually exclusive")
+	}
+	if c.EnforceDomains || c.DNSFilterOnly {
 		if c.PolicyFile == "" || c.APInterface == "" {
 			return Config{}, errors.New("domain enforcement requires -policy-file and AP hostapd interface configuration")
 		}
