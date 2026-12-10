@@ -21,6 +21,10 @@ type Config struct {
 	HostapdCLI            string
 	DHCPLeaseFile         string
 	DNSCaptureInterface   string
+	TLSCaptureInterface   string
+	TLSCaptureClientIP    string
+	TLSCaptureClientMAC   string
+	TLSCapturePort        int
 	ConntrackAccounting   bool
 	PolicyFile            string
 	EnforceDomains        bool
@@ -50,6 +54,10 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.HostapdCLI, "hostapd-cli", "/usr/sbin/hostapd_cli", "absolute hostapd_cli executable path")
 	fs.StringVar(&c.DHCPLeaseFile, "dhcp-lease-file", "", "optional dnsmasq IPv4 lease file to enrich online AP clients")
 	fs.StringVar(&c.DNSCaptureInterface, "dns-capture-interface", "", "opt-in interface for bounded DNS UDP query metadata capture (requires CAP_NET_RAW)")
+	fs.StringVar(&c.TLSCaptureInterface, "tls-capture-interface", "", "experimental passive TLS capture interface; empty disables")
+	fs.StringVar(&c.TLSCaptureClientIP, "tls-capture-client-ip", "", "single client IP for TLS capture")
+	fs.StringVar(&c.TLSCaptureClientMAC, "tls-capture-client-mac", "", "Ethernet source MAC for TLS capture")
+	fs.IntVar(&c.TLSCapturePort, "tls-capture-port", 443, "TCP destination port for TLS capture")
 	fs.BoolVar(&c.ConntrackAccounting, "conntrack-accounting", false, "opt-in Linux conntrack per-flow byte/packet accounting (temporarily changes a sysctl)")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
 	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
@@ -151,6 +159,14 @@ func Parse(args []string, output io.Writer) (Config, error) {
 			}
 		}
 		c.DomainFilterUpstreams = append([]string(nil), domainUpstreams...)
+	}
+	if c.TLSCaptureInterface != "" {
+		mac, err := net.ParseMAC(c.TLSCaptureClientMAC)
+		if !validInterfaceName(c.TLSCaptureInterface) || net.ParseIP(c.TLSCaptureClientIP) == nil || err != nil || len(mac) != 6 || c.TLSCapturePort < 1 || c.TLSCapturePort > 65535 {
+			return Config{}, errors.New("TLS capture requires a valid interface, client IP, Ethernet MAC, and TCP port")
+		}
+	} else if c.TLSCaptureClientIP != "" || c.TLSCaptureClientMAC != "" {
+		return Config{}, errors.New("TLS capture client requires an explicit capture interface")
 	}
 	if c.DNSCaptureInterface != "" && !validInterfaceName(c.DNSCaptureInterface) {
 		return Config{}, errors.New("invalid DNS capture interface name")

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -174,6 +175,35 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		listeners = append(listeners, listener)
 		logger.Info("development API listening", "address", listener.Addr().String())
+	}
+	if cfg.TLSCaptureInterface != "" {
+		clientIP, _ := netip.ParseAddr(cfg.TLSCaptureClientIP)
+		clientMAC, _ := net.ParseMAC(cfg.TLSCaptureClientMAC)
+		events := make(chan telemetry.TLSFlowEvent, 256)
+		var dropped atomic.Uint64
+		capture := &linux.TLSCapture{Interface: cfg.TLSCaptureInterface, ClientIP: clientIP.Unmap(), ClientMAC: clientMAC, DestinationPort: uint16(cfg.TLSCapturePort), Emit: func(event telemetry.TLSFlowEvent) {
+			select {
+			case events <- event:
+			default:
+				dropped.Add(1)
+			}
+		}}
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case event := <-events:
+					logger.Info("experimental TLS observation", "event", event)
+				}
+			}
+		}()
+		go func() {
+			if err := capture.Run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("TLS capture stopped", "error", err)
+			}
+			logger.Info("experimental TLS capture counters", "received", capture.Received.Load(), "rejected", capture.Rejected.Load(), "errors", capture.Errors.Load(), "emitted", capture.Emitted.Load(), "kernel_dropped", capture.KernelDropped.Load(), "event_queue_dropped", dropped.Load())
+		}()
 	}
 	if dnsCapture != nil {
 		go func() {

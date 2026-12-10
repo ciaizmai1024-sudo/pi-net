@@ -1,0 +1,42 @@
+package telemetry
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func TestFlowManagerBoundsAndExpiry(t *testing.T) {
+	m, err := NewFlowManager(1, 64, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.2"), Destination: netip.MustParseAddr("192.0.2.1"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
+	if e, err := m.Observe(k, "02:00:00:00:00:01", 10, true, false, false, nil, now); err != nil || e != nil {
+		t.Fatalf("%v %+v", err, e)
+	}
+	k2 := k
+	k2.SourcePort++
+	if _, err = m.Observe(k2, "", 0, true, false, false, nil, now); err == nil {
+		t.Fatal("flow limit")
+	}
+	if n := m.Expire(now.Add(2 * time.Second)); n != 1 {
+		t.Fatalf("expired %d", n)
+	}
+	if _, err = m.Observe(k2, "", 0, true, false, false, nil, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestFlowManagerNoFalseSuccessOnIncomplete(t *testing.T) {
+	m, _ := NewFlowManager(2, 128, time.Second)
+	k := TCPFlowKey{Source: netip.MustParseAddr("2001:db8::1"), Destination: netip.MustParseAddr("2001:db8::2"), SourcePort: 10, DestinationPort: 443, Interface: "v0"}
+	now := time.Now()
+	if e, err := m.Observe(k, "", 10, true, false, false, []byte{22, 3, 3, 0}, now); err != nil || e != nil {
+		t.Fatalf("%+v %v", e, err)
+	}
+	e, err := m.Observe(k, "", 15, false, true, false, nil, now)
+	if err != nil || e == nil || e.ParseStatus != "incomplete" {
+		t.Fatalf("%+v %v", e, err)
+	}
+}
