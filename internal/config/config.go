@@ -25,6 +25,7 @@ type Config struct {
 	TLSCaptureClientIP    string
 	TLSCaptureClientMAC   string
 	TLSCapturePort        int
+	TLSRetentionDays      int
 	ConntrackAccounting   bool
 	PolicyFile            string
 	EnforceDomains        bool
@@ -58,6 +59,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.TLSCaptureClientIP, "tls-capture-client-ip", "", "single client IP for TLS capture")
 	fs.StringVar(&c.TLSCaptureClientMAC, "tls-capture-client-mac", "", "Ethernet source MAC for TLS capture")
 	fs.IntVar(&c.TLSCapturePort, "tls-capture-port", 443, "TCP destination port for TLS capture")
+	fs.IntVar(&c.TLSRetentionDays, "tls-retention-days", 7, "TLS metadata retention days (1-365)")
 	fs.BoolVar(&c.ConntrackAccounting, "conntrack-accounting", false, "opt-in Linux conntrack per-flow byte/packet accounting (temporarily changes a sysctl)")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
 	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
@@ -159,6 +161,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 			}
 		}
 		c.DomainFilterUpstreams = append([]string(nil), domainUpstreams...)
+	}
+	if c.TLSRetentionDays < 1 || c.TLSRetentionDays > 365 {
+		return Config{}, errors.New("TLS retention must be 1-365 days")
 	}
 	if c.TLSCaptureInterface != "" {
 		mac, err := net.ParseMAC(c.TLSCaptureClientMAC)

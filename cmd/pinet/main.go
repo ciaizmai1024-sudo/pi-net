@@ -177,11 +177,26 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("development API listening", "address", listener.Addr().String())
 	}
 	if cfg.TLSCaptureInterface != "" {
+		var writer *telemetry.TLSWriter
+		if store != nil {
+			writer = telemetry.NewTLSWriter(store, 1024, time.Duration(cfg.TLSRetentionDays)*24*time.Hour)
+			writerCtx, stopWriter := context.WithCancel(context.Background())
+			writerDone := make(chan struct{})
+			go func() { defer close(writerDone); writer.Run(writerCtx) }()
+			defer func() {
+				stopWriter()
+				<-writerDone
+				logger.Info("TLS persistence counters", "written", writer.Written.Load(), "write_errors", writer.WriteErrors.Load(), "dropped", writer.Dropped.Load())
+			}()
+		}
 		clientIP, _ := netip.ParseAddr(cfg.TLSCaptureClientIP)
 		clientMAC, _ := net.ParseMAC(cfg.TLSCaptureClientMAC)
 		events := make(chan telemetry.TLSFlowEvent, 256)
 		var dropped atomic.Uint64
 		capture := &linux.TLSCapture{Interface: cfg.TLSCaptureInterface, ClientIP: clientIP.Unmap(), ClientMAC: clientMAC, DestinationPort: uint16(cfg.TLSCapturePort), Emit: func(event telemetry.TLSFlowEvent) {
+			if writer != nil {
+				writer.Submit(event)
+			}
 			select {
 			case events <- event:
 			default:
@@ -198,12 +213,16 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				}
 			}
 		}()
+		captureCtx, stopCapture := context.WithCancel(ctx)
+		captureDone := make(chan struct{})
 		go func() {
-			if err := capture.Run(ctx); err != nil && ctx.Err() == nil {
+			defer close(captureDone)
+			if err := capture.Run(captureCtx); err != nil && captureCtx.Err() == nil {
 				logger.Error("TLS capture stopped", "error", err)
 			}
 			logger.Info("experimental TLS capture counters", "received", capture.Received.Load(), "rejected", capture.Rejected.Load(), "errors", capture.Errors.Load(), "emitted", capture.Emitted.Load(), "kernel_dropped", capture.KernelDropped.Load(), "event_queue_dropped", dropped.Load())
 		}()
+		defer func() { stopCapture(); <-captureDone }()
 	}
 	if dnsCapture != nil {
 		go func() {
