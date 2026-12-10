@@ -42,7 +42,7 @@ func TestMigratesExistingSettingsSchema(t *testing.T) {
 	if err := s.Put(context.Background(), "existing", "kept"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`DROP TABLE metric_samples; PRAGMA user_version=1`); err != nil {
+	if _, err := s.db.Exec(`DROP TABLE metric_samples; DROP TABLE tls_events; PRAGMA user_version=1`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
