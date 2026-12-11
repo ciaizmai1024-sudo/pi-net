@@ -287,23 +287,24 @@ func proofRank(proof string) int {
 // Bytes stay in the layers they were measured in: a report must never present
 // an IP-layer byte count as an application-layer size.
 type DomainTraffic struct {
-	Domain            string         `json:"domain"`
-	Proof             string         `json:"proof"`
-	Observed          bool           `json:"observed"`
-	Inferred          bool           `json:"inferred"`
-	SharedIP          bool           `json:"shared_ip,omitempty"`
-	UploadIPBytes     uint64         `json:"upload_ip_bytes"`
-	DownloadIPBytes   uint64         `json:"download_ip_bytes"`
-	UploadPayload     uint64         `json:"upload_tcp_payload_bytes"`
-	DownloadPayload   uint64         `json:"download_tcp_payload_bytes"`
-	UniquePayload     uint64         `json:"unique_tcp_payload_bytes"`
-	RetransmitPayload uint64         `json:"retransmitted_tcp_payload_bytes"`
-	Requests          int            `json:"requests"`
-	CompleteTx        int            `json:"complete_transactions"`
-	IncompleteTx      int            `json:"incomplete_transactions"`
-	StatusCounts      map[string]int `json:"status_counts,omitempty"`
-	ServerIPs         []string       `json:"server_ips,omitempty"`
-	Caveats           []string       `json:"caveats,omitempty"`
+	Domain            string                    `json:"domain"`
+	Proof             string                    `json:"proof"`
+	Observed          bool                      `json:"observed"`
+	Inferred          bool                      `json:"inferred"`
+	SharedIP          bool                      `json:"shared_ip,omitempty"`
+	UploadIPBytes     uint64                    `json:"upload_ip_bytes"`
+	DownloadIPBytes   uint64                    `json:"download_ip_bytes"`
+	UploadPayload     uint64                    `json:"upload_tcp_payload_bytes"`
+	DownloadPayload   uint64                    `json:"download_tcp_payload_bytes"`
+	UniquePayload     uint64                    `json:"unique_tcp_payload_bytes"`
+	RetransmitPayload uint64                    `json:"retransmitted_tcp_payload_bytes"`
+	Requests          int                       `json:"requests"`
+	CompleteTx        int                       `json:"complete_transactions"`
+	IncompleteTx      int                       `json:"incomplete_transactions"`
+	StatusCounts      map[string]int            `json:"status_counts,omitempty"`
+	Phases            map[string]PhaseByteSplit `json:"phases,omitempty"`
+	ServerIPs         []string                  `json:"server_ips,omitempty"`
+	Caveats           []string                  `json:"caveats,omitempty"`
 }
 
 // TrafficLedger keeps per-name totals. Unknown is a real bucket, not a zero.

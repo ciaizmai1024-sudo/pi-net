@@ -25,19 +25,28 @@ import (
 // on the same interface; both are individually bounded and neither is enabled
 // by default.
 type HTTPCapture struct {
-	Interface          string
-	ClientIPv4         netip.Addr
-	ClientIPv6         netip.Addr
-	ClientMAC          net.HardwareAddr
-	Ports              []uint16
-	MaxFlows           int
-	WindowBytes        int
-	HistoryBytes       int
-	MaxBufferBytes     int
-	IdleTimeout        time.Duration
-	SocketBufferBytes  int
-	Key                []byte
-	Emit               func(telemetry.HTTPAuditEvent)
+	Interface         string
+	ClientIPv4        netip.Addr
+	ClientIPv6        netip.Addr
+	ClientMAC         net.HardwareAddr
+	Ports             []uint16
+	MaxFlows          int
+	WindowBytes       int
+	HistoryBytes      int
+	MaxBufferBytes    int
+	IdleTimeout       time.Duration
+	SocketBufferBytes int
+	Key               []byte
+	Emit              func(telemetry.HTTPAuditEvent)
+	// OnPacket sees every accepted observation with the packet's receive time in
+	// the socket timestamp clock, the direction, and the IP-layer byte length.
+	// IP-layer bytes include headers and retransmissions and must never be
+	// presented as an application-layer size.
+	OnPacket func(at time.Time, fromClient bool, ipBytes int)
+	// OnBytes sees only bytes the reassembly actually delivered to the protocol
+	// parser, so a retransmission is not counted twice. Retransmitted bytes are
+	// reported by the aggregate TCP counters instead.
+	OnBytes            func(at time.Time, fromClient bool, payloadBytes int)
 	Receive            atomic.Uint64
 	Rejected           atomic.Uint64
 	NonHTTP            atomic.Uint64
@@ -322,6 +331,11 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			c.Rejected.Add(1)
 			return
 		}
+		// Packet accounting runs on the accepted frame only, so rejected and
+		// non-matching observations never enter a phase total.
+		if c.OnPacket != nil {
+			c.OnPacket(at, frame.FromClient, len(packet))
+		}
 		var wanted bool
 		for _, p := range c.Ports {
 			if frame.ServerPort == p {
@@ -381,6 +395,12 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		// look like a flow restart. The packet time stays available for report
 		// attribution, where it is the correct clock.
 		closed, err := manager.Observe(key, frame.FromClient, frame.Sequence, frame.SYN, frame.FIN, frame.RST, frame.Payload, ref, func(fromClient bool, b []byte) error {
+			// The packet time is passed in from the enclosing observation, so the
+			// byte accounting uses the clock the packet was received on rather
+			// than the moment the reassembly happened to deliver it.
+			if c.OnBytes != nil && len(b) > 0 {
+				c.OnBytes(at, fromClient, len(b))
+			}
 			if e := audit.stream.Feed(fromClient, b); e != nil {
 				return e
 			}
@@ -483,6 +503,15 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 }
 
 // TimestampSourceLabel reports which clock stamped observed packets.
+// KernelTimestampsActive reports whether observations carry kernel receive
+// times. A mark boundary may only be called kernel-precise while this is true.
+func (c *HTTPCapture) KernelTimestampsActive() bool {
+	if v, ok := c.TimestampSource.Load().(string); ok {
+		return v != "" && v != "application_clock"
+	}
+	return false
+}
+
 func (c *HTTPCapture) TimestampSourceLabel() string {
 	if v, ok := c.TimestampSource.Load().(string); ok && v != "" {
 		return v

@@ -44,10 +44,15 @@ func newTestExperiment(t *testing.T) *experiment {
 	if err != nil {
 		t.Fatal(err)
 	}
+	phases := media.NewPhaseLog()
+	phases.AutoBaseline(time.Now())
+	accounting := media.NewPhaseAccounting(phases)
 	e := &experiment{o: options{clientIP: "10.79.0.2", clientMAC: "02:00:00:00:00:aa", ports: "18199",
 		iface: "veth0", queueCapacity: 512, monitorInterval: time.Second, limits: media.DefaultLimits()},
 		capture: capture, writer: &telemetry.HTTPWriter{}, monitor: monitor,
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), start: time.Now(),
+		phases:     phases,
+		accounting: accounting,
 		attributor: attributor, ledger: media.NewTrafficLedger(), correlator: correlator}
 	return e
 }
