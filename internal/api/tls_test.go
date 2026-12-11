@@ -22,7 +22,7 @@ func TestTLSAuditLoopbackAndFilters(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	h := WithTLSAudit(http.NotFoundHandler(), s)
+	h := WithTLSAudit(http.NotFoundHandler(), s, func() map[string]any { return map[string]any{} })
 	for _, tt := range []struct {
 		remote, path string
 		status       int

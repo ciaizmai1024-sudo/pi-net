@@ -16,7 +16,7 @@ import (
 
 // WithTLSAudit exposes sensitive observations only to loopback peers. There is
 // no user authentication; remote access requires an SSH tunnel.
-func WithTLSAudit(next http.Handler, store *sqlite.Store) http.Handler {
+func WithTLSAudit(next http.Handler, store *sqlite.Store, stats func() map[string]any) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", next)
 	handler := func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +33,7 @@ func WithTLSAudit(next http.Handler, store *sqlite.Store) http.Handler {
 			return
 		}
 		if r.URL.Path == "/api/tls/stats" {
-			json.NewEncoder(w).Encode(map[string]any{"runtime": "unavailable"})
+			json.NewEncoder(w).Encode(stats())
 			return
 		}
 		if id := strings.TrimPrefix(r.URL.Path, "/api/tls/flows/"); r.URL.Path != "/api/tls/flows" && id != r.URL.Path {

@@ -156,9 +156,27 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		defer domainFilter.Close()
 		logger.Info("domain DNS filter started", "listen", cfg.DomainFilterAddress, "redirect_active", cfg.EnforceDomains, "upstreams", cfg.DomainFilterUpstreams)
 	}
+	var tlsWriter *telemetry.TLSWriter
+	var tlsCapture *linux.TLSCapture
+	tlsStats := func() map[string]any {
+		stats := map[string]any{"capture_configured": tlsCapture != nil, "received_packets": nil, "kernel_drops": nil, "rejected_frames": nil, "capture_errors": nil, "emitted_events": nil, "queue_depth": nil, "queue_drops": nil, "sqlite_writes": nil, "sqlite_write_failures": nil, "active_flows": nil, "buffered_bytes": nil}
+		if tlsCapture != nil {
+			stats["received_packets"] = tlsCapture.Received.Load()
+			stats["rejected_frames"] = tlsCapture.Rejected.Load()
+			stats["capture_errors"] = tlsCapture.Errors.Load()
+			stats["emitted_events"] = tlsCapture.Emitted.Load()
+		}
+		if tlsWriter != nil {
+			stats["queue_depth"] = tlsWriter.QueueLength()
+			stats["queue_drops"] = tlsWriter.Dropped.Load()
+			stats["sqlite_writes"] = tlsWriter.Written.Load()
+			stats["sqlite_write_failures"] = tlsWriter.WriteErrors.Load()
+		}
+		return stats
+	}
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -180,6 +198,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		var writer *telemetry.TLSWriter
 		if store != nil {
 			writer = telemetry.NewTLSWriter(store, 1024, time.Duration(cfg.TLSRetentionDays)*24*time.Hour)
+			tlsWriter = writer
 			writerCtx, stopWriter := context.WithCancel(context.Background())
 			writerDone := make(chan struct{})
 			go func() { defer close(writerDone); writer.Run(writerCtx) }()
@@ -213,6 +232,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				}
 			}
 		}()
+		tlsCapture = capture
 		captureCtx, stopCapture := context.WithCancel(ctx)
 		captureDone := make(chan struct{})
 		go func() {
