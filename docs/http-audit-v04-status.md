@@ -2,7 +2,11 @@
 
 此版本**没有 HTTP 抓包入口**。TLS 默认配置不变；没有启用 HTTP Capture、QUIC Capture、生产代理或车辆采集。本次不能提供真实采集 SQLite 记录、真实采集 UI 截图或 Pi 性能数据。不得将 `/api/http/stats` 的 `capture_configured=false` 和空表解释为没有 HTTP 流量。
 
-已有的 TLS `FlowManager` 是单向 ClientHello 前缀处理器，不能直接处理双向 HTTP。新增未接入采集的 `TCPStream` / `TCPDuplexManager` 和 `HTTPStream` 开发原语：测试中支持有界滑动窗口、已缓冲重叠冲突拒绝、重传去重、FIN 半关闭、请求队列、HEAD、Range/206、304 和 chunked 正文跳过。已消费的 TCP 字节不保留，因此其后的重传内容无法再验证是否一致；乱序区在内存中暂存并在释放时清零。流缓冲预算不包括 Go 对象和其他内存。现在仅有合成字节单元测试，未接入 AF_PACKET、队列或 SQLite，尚无真实报文验收，不应用于生产。
+## TCP 重传历史缓存（开发原语）
+
+每个方向可单独配置固定环形已消费缓存（`history`，默认 0 即禁用）。重传分类为 duplicate（环形内逐字节完全一致）、overlap conflict（环形内不一致，立即废弃该流）或 unverifiable（序列已滑出环形范围）。无法验证的重传不会被当作冲突，也不会重新交给 HTTP 解析。环形偏移支持序列号回绕。统计包括 retransmissions、duplicate、unverifiable、overlap_conflicts、out_of_order_segments，以及管理层的 stream_resets、stream_timeouts、flow_limit_rejections。单流及全局内存预算按 `flows × 2 × (window×2 + history)` 校验，不包括 Go 对象、map、回调和临时包内存；这些未计入部分必须视为额外开销。测试为合成字节单元及 fuzz 测试，仍不是真实网络报文验收。
+
+已有的 TLS `FlowManager` 是单向 ClientHello 前缀处理器，不能直接处理双向 HTTP。新增未接入采集的 `TCPStream` / `TCPDuplexManager` 和 `HTTPStream` 开发原语：测试中支持有界滑动窗口、已缓冲重叠冲突拒绝、重传去重、FIN 半关闭、请求队列、HEAD、Range/206、304 和 chunked 正文跳过。乱序区在内存中暂存并在释放时清零。现在仅有合成字节单元测试，尚未接入 AF_PACKET、异步队列或 SQLite，不应用于生产。
 
 已增加脱敏 HTTP 事件结构、事务型 SQLite 表和查询，以及调用实际数据库的 loopback-only 查询 API、开发中 Web 面板。`path_class` 仅是路径后缀提示，不证明内容类型。`actual_tcp_payload_bytes_observed: null` 表示不可用；此值不是文件大小。单元测试中的事件为合成数据，不是网络采集结果。
 

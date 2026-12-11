@@ -17,29 +17,66 @@ type duplexFlow struct {
 }
 
 // TCPDuplexManager is an experimental, single-goroutine lifecycle manager.
-// maxBufferBytes accounts for the two fixed byte/presence arrays in each
-// direction only; Go object, map, callbacks and temporary packet memory are not
-// included. No capture or persistence is enabled by constructing this type.
+// maxBufferBytes bounds the fixed reassembly, presence and consumed-history
+// arrays of both directions of every tracked flow; Go object, map, callback and
+// temporary packet memory are not included and are reported as unaccounted.
+// No capture or persistence is enabled by constructing this type.
 type TCPDuplexManager struct {
 	flows            map[TCPFlowKey]*duplexFlow
 	maxFlows, window int
+	history          int
 	idle             time.Duration
+	stats            TCPStats
+	streamResets     uint64
+	streamTimeouts   uint64
+	streamLimits     uint64
 }
 
-func NewTCPDuplexManager(maxFlows, window, maxBufferBytes int, idle time.Duration) (*TCPDuplexManager, error) {
-	if maxFlows < 1 || maxFlows > 2048 || window < 1 || window > 65535 || idle <= 0 || maxBufferBytes < 0 || int64(maxFlows)*int64(window)*4 > int64(maxBufferBytes) {
+func NewTCPDuplexManager(maxFlows, window, history, maxBufferBytes int, idle time.Duration) (*TCPDuplexManager, error) {
+	if maxFlows < 1 || maxFlows > 2048 || window < 1 || window > 65535 || history < 0 || history > 65535 || idle <= 0 || maxBufferBytes < 0 || int64(maxFlows)*2*int64(window*2+history) > int64(maxBufferBytes) {
 		return nil, ErrTCPWindow
 	}
-	return &TCPDuplexManager{flows: make(map[TCPFlowKey]*duplexFlow), maxFlows: maxFlows, window: window, idle: idle}, nil
+	return &TCPDuplexManager{flows: make(map[TCPFlowKey]*duplexFlow), maxFlows: maxFlows, window: window, history: history, idle: idle}, nil
 }
 func (m *TCPDuplexManager) remove(k TCPFlowKey) {
 	if f := m.flows[k]; f != nil {
-		f.client.Clear()
-		if f.server != nil {
-			f.server.Clear()
+		for _, s := range []*TCPStream{f.client, f.server} {
+			if s == nil {
+				continue
+			}
+			st := s.Stats()
+			m.stats.Retransmissions += st.Retransmissions
+			m.stats.DuplicateRetransmissions += st.DuplicateRetransmissions
+			m.stats.UnverifiableRetransmissions += st.UnverifiableRetransmissions
+			m.stats.OverlapConflicts += st.OverlapConflicts
+			m.stats.OutOfOrderSegments += st.OutOfOrderSegments
+			s.Clear()
 		}
 		delete(m.flows, k)
 	}
+}
+
+// Stats returns aggregated counters for closed streams plus the live streams
+// still tracked, so a long-lived flow's counters remain observable.
+func (m *TCPDuplexManager) Stats() TCPStats {
+	out := m.stats
+	for _, f := range m.flows {
+		for _, s := range []*TCPStream{f.client, f.server} {
+			if s == nil {
+				continue
+			}
+			st := s.Stats()
+			out.Retransmissions += st.Retransmissions
+			out.DuplicateRetransmissions += st.DuplicateRetransmissions
+			out.UnverifiableRetransmissions += st.UnverifiableRetransmissions
+			out.OverlapConflicts += st.OverlapConflicts
+			out.OutOfOrderSegments += st.OutOfOrderSegments
+		}
+	}
+	return out
+}
+func (m *TCPDuplexManager) DropStats() (resets, timeouts, limits uint64) {
+	return m.streamResets, m.streamTimeouts, m.streamLimits
 }
 
 // Observe receives a normalized client-to-server key and explicit direction.
@@ -58,34 +95,39 @@ func (m *TCPDuplexManager) Observe(k TCPFlowKey, fromClient bool, seq uint32, sy
 			return false, ErrTCPHandshake
 		}
 		if len(m.flows) >= m.maxFlows {
+			m.streamLimits++
 			return false, ErrTCPFlowLimit
 		}
-		stream, _ := NewTCPStream(seq+1, m.window)
+		stream, _ := NewTCPStream(seq+1, m.window, m.history)
 		f = &duplexFlow{client: stream, clientISN: seq, last: now}
 		m.flows[k] = f
 	}
 	if now.Before(f.last) {
+		m.streamResets++
 		m.remove(k)
 		return true, ErrTCPHandshake
 	}
 	f.last = now
 	if rst {
+		m.streamResets++
 		m.remove(k)
 		return true, nil
 	}
 	if syn {
 		if fromClient {
 			if seq != f.clientISN {
+				m.streamResets++
 				m.remove(k)
 				return true, ErrTCPHandshake
 			}
 		} else {
 			if f.serverSYN && seq != f.serverISN {
+				m.streamResets++
 				m.remove(k)
 				return true, ErrTCPHandshake
 			}
 			if !f.serverSYN {
-				f.server, _ = NewTCPStream(seq+1, m.window)
+				f.server, _ = NewTCPStream(seq+1, m.window, m.history)
 				f.serverISN = seq
 				f.serverSYN = true
 			}
@@ -95,6 +137,7 @@ func (m *TCPDuplexManager) Observe(k TCPFlowKey, fromClient bool, seq uint32, sy
 	stream := f.client
 	if !fromClient {
 		if !f.serverSYN {
+			m.streamResets++
 			m.remove(k)
 			return true, ErrTCPHandshake
 		}
@@ -107,6 +150,7 @@ func (m *TCPDuplexManager) Observe(k TCPFlowKey, fromClient bool, seq uint32, sy
 		return consume(fromClient, b)
 	})
 	if e != nil {
+		m.streamResets++
 		m.remove(k)
 		return true, e
 	}
@@ -130,9 +174,23 @@ func (m *TCPDuplexManager) Expire(now time.Time) []TCPFlowKey {
 	for k, f := range m.flows {
 		if now.Sub(f.last) > m.idle {
 			keys = append(keys, k)
+			m.streamTimeouts++
 			m.remove(k)
 		}
 	}
 	return keys
 }
 func (m *TCPDuplexManager) Len() int { return len(m.flows) }
+
+// BufferedBytes sums the accounted fixed arrays of live flows.
+func (m *TCPDuplexManager) BufferedBytes() int {
+	n := 0
+	for _, f := range m.flows {
+		for _, s := range []*TCPStream{f.client, f.server} {
+			if s != nil {
+				n += s.BufferedBytes()
+			}
+		}
+	}
+	return n
+}

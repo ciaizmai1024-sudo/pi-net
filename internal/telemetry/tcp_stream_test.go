@@ -8,7 +8,7 @@ import (
 )
 
 func TestTCPStreamReorderRetransmitWrapAndFIN(t *testing.T) {
-	s, _ := NewTCPStream(math.MaxUint32-2, 16)
+	s, _ := NewTCPStream(math.MaxUint32-2, 16, 0)
 	var got []byte
 	consume := func(b []byte) error { got = append(got, b...); return nil }
 	if _, e := s.Add(1, []byte("ef"), true, consume); e != nil {
@@ -29,7 +29,7 @@ func TestTCPStreamReorderRetransmitWrapAndFIN(t *testing.T) {
 	}
 }
 func TestTCPStreamSlidingAndConsumedRetransmit(t *testing.T) {
-	s, _ := NewTCPStream(10, 8)
+	s, _ := NewTCPStream(10, 8, 0)
 	var got []byte
 	cb := func(b []byte) error { got = append(got, b...); return nil }
 	for _, x := range []struct {
@@ -45,7 +45,7 @@ func TestTCPStreamSlidingAndConsumedRetransmit(t *testing.T) {
 	}
 }
 func TestTCPStreamConflictBoundsAndNoGapFill(t *testing.T) {
-	s, _ := NewTCPStream(100, 8)
+	s, _ := NewTCPStream(100, 8, 0)
 	var got []byte
 	cb := func(b []byte) error { got = append(got, b...); return nil }
 	if _, err := s.Add(103, []byte("abc"), false, cb); err != nil {
@@ -71,7 +71,7 @@ func TestTCPStreamConflictBoundsAndNoGapFill(t *testing.T) {
 	}
 }
 func TestTCPStreamFinBeforeBufferedTailRejected(t *testing.T) {
-	s, _ := NewTCPStream(100, 8)
+	s, _ := NewTCPStream(100, 8, 0)
 	cb := func([]byte) error { return nil }
 	if _, err := s.Add(105, []byte("xy"), false, cb); err != nil {
 		t.Fatal(err)
@@ -80,10 +80,93 @@ func TestTCPStreamFinBeforeBufferedTailRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestTCPStreamConsumedHistoryRetransmissionClassification(t *testing.T) {
+	cb := func([]byte) error { return nil }
+	s, _ := NewTCPStream(100, 16, 8)
+	if _, err := s.Add(100, []byte("abcdefgh"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(100, []byte("abcdefgh"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(102, []byte("cd"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(101, []byte("bX"), false, cb); !errors.Is(err, ErrTCPOverlap) {
+		t.Fatalf("conflict %v", err)
+	}
+	// Consume more than the retained ring; the oldest bytes become unverifiable.
+	if _, err := s.Add(108, []byte("ijklmnop"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(100, []byte("a"), false, cb); err != nil {
+		t.Fatalf("evicted byte must not be treated as conflict: %v", err)
+	}
+	st := s.Stats()
+	if st.Retransmissions != 4 || st.DuplicateRetransmissions != 2 || st.OverlapConflicts != 1 || st.UnverifiableRetransmissions != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+func TestTCPStreamHistoryWrapAndRingBoundary(t *testing.T) {
+	cb := func([]byte) error { return nil }
+	s, _ := NewTCPStream(math.MaxUint32-4, 32, 6)
+	if _, err := s.Add(math.MaxUint32-4, []byte("abcdef"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	// The retained ring spans the sequence-number wrap; offsets must still line up.
+	if _, err := s.Add(0, []byte("f"), false, cb); err != nil {
+		t.Fatalf("wrapped duplicate rejected: %v", err)
+	}
+	if _, err := s.Add(0, []byte("X"), false, cb); !errors.Is(err, ErrTCPOverlap) {
+		t.Fatalf("wrapped conflict: %v", err)
+	}
+	if _, err := s.Add(1, []byte("ghijklmnop"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(0, []byte("f"), false, cb); err != nil {
+		t.Fatalf("evicted sequence treated as conflict: %v", err)
+	}
+	st := s.Stats()
+	if st.DuplicateRetransmissions != 1 || st.OverlapConflicts != 1 || st.UnverifiableRetransmissions != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+func TestTCPStreamHistoryBoundsAndZeroing(t *testing.T) {
+	cb := func([]byte) error { return nil }
+	if _, err := NewTCPStream(1, 64, 65536); err == nil {
+		t.Fatal("history bound ignored")
+	}
+	s, _ := NewTCPStream(10, 32, 16)
+	if s.BufferedBytes() != 32*2+16 {
+		t.Fatalf("%d", s.BufferedBytes())
+	}
+	if _, err := s.Add(10, []byte("0123456789"), false, cb); err != nil {
+		t.Fatal(err)
+	}
+	s.Clear()
+	for _, b := range s.history {
+		if b != 0 {
+			t.Fatal("consumed history retained after Clear")
+		}
+	}
+}
+func FuzzTCPStreamRetransmission(f *testing.F) {
+	f.Add(uint32(0), uint32(0), []byte("abc"))
+	f.Fuzz(func(t *testing.T, first, again uint32, data []byte) {
+		s, _ := NewTCPStream(first, 64, 16)
+		_, _ = s.Add(first, data, false, func([]byte) error { return nil })
+		_, _ = s.Add(again, data, false, func([]byte) error { return nil })
+		st := s.Stats()
+		if st.OverlapConflicts > 0 && st.UnverifiableRetransmissions+st.DuplicateRetransmissions+st.OverlapConflicts == 0 {
+			t.Fatal("inconsistent counters")
+		}
+		s.Clear()
+	})
+}
 func FuzzTCPStream(f *testing.F) {
 	f.Add(uint32(0), []byte("abc"), true)
 	f.Fuzz(func(t *testing.T, seq uint32, data []byte, fin bool) {
-		s, _ := NewTCPStream(0, 128)
+		s, _ := NewTCPStream(0, 128, 128)
 		_, _ = s.Add(seq, data, fin, func([]byte) error { return nil })
 		s.Clear()
 	})
