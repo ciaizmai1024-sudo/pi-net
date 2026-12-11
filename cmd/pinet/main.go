@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -190,6 +191,105 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		return stats
 	}
+	var httpWriter *telemetry.HTTPWriter
+	var httpCapture *linux.HTTPCapture
+	var httpKey []byte
+	if cfg.HTTPCaptureInterface != "" {
+		if store == nil {
+			return fmt.Errorf("HTTP capture requires -db so audit metadata can be persisted")
+		}
+		key, err := config.LoadHTTPAuditKey(cfg.HTTPAuditKeyFile)
+		if err != nil {
+			return err
+		}
+		httpKey = key
+		var clientIPv4, clientIPv6 netip.Addr
+		if cfg.HTTPCaptureClientIP != "" {
+			a, e := netip.ParseAddr(cfg.HTTPCaptureClientIP)
+			if e != nil {
+				return fmt.Errorf("HTTP capture client IPv4: %w", e)
+			}
+			clientIPv4 = a.Unmap()
+		}
+		if cfg.HTTPCaptureClientIPv6 != "" {
+			a, e := netip.ParseAddr(cfg.HTTPCaptureClientIPv6)
+			if e != nil {
+				return fmt.Errorf("HTTP capture client IPv6: %w", e)
+			}
+			clientIPv6 = a
+		}
+		var ports []uint16
+		for _, item := range strings.Split(cfg.HTTPCapturePorts, ",") {
+			n, e := strconv.Atoi(strings.TrimSpace(item))
+			if e != nil || n < 1 || n > 65535 {
+				return fmt.Errorf("invalid HTTP capture port %q", item)
+			}
+			ports = append(ports, uint16(n))
+		}
+		clientMAC, e := net.ParseMAC(cfg.HTTPCaptureClientMAC)
+		if e != nil || len(clientMAC) != 6 {
+			return fmt.Errorf("HTTP capture client MAC: %v", e)
+		}
+		writer := telemetry.NewHTTPWriter(store, 1024, time.Duration(cfg.HTTPRetentionDays)*24*time.Hour)
+		if writer == nil {
+			return fmt.Errorf("HTTP audit persistence unavailable")
+		}
+		httpWriter = writer
+		capture := &linux.HTTPCapture{Interface: cfg.HTTPCaptureInterface, ClientIPv4: clientIPv4, ClientIPv6: clientIPv6, ClientMAC: clientMAC, Ports: ports, MaxFlows: cfg.HTTPCaptureMaxFlows, WindowBytes: cfg.HTTPCaptureWindowBytes, HistoryBytes: cfg.HTTPCaptureHistoryBytes, MaxBufferBytes: cfg.HTTPCaptureMaxBufferBytes, IdleTimeout: time.Duration(cfg.HTTPCaptureIdleSeconds) * time.Second, Key: key, Emit: func(event telemetry.HTTPAuditEvent) {
+			httpWriter.Submit(event)
+		}}
+		if err = capture.Validate(); err != nil {
+			return err
+		}
+		httpCapture = capture
+		logger.Info("HTTP audit capture configured", "interface", cfg.HTTPCaptureInterface, "ports", cfg.HTTPCapturePorts, "retention_days", cfg.HTTPRetentionDays)
+	}
+	httpStats := func() map[string]any {
+		stats := map[string]any{"capture_configured": httpCapture != nil, "collector_running": nil, "capture_interface": nil, "active_flows": nil, "packet_dropped": nil, "packet_dropped_available": false, "received_packets": nil, "rejected_frames": nil, "non_http_packets": nil, "direction_uncertain": nil, "capture_errors": nil, "flow_limit_rejections": nil, "tcp_buffered_bytes": nil, "queue_depth": nil, "queue_max_depth": nil, "queue_dropped": nil, "sqlite_write_errors": nil, "sqlite_write_batches": nil, "sqlite_write_latency_ms": nil, "total_http_transactions": nil, "parsed_requests": nil, "parsed_responses": nil, "unmatched_responses": nil, "incomplete_transactions": nil, "tcp_retransmissions": nil, "tcp_duplicate_retransmissions": nil, "tcp_unverifiable_retransmissions": nil, "tcp_overlap_conflicts": nil, "key_configured": httpKey != nil}
+		if httpCapture != nil {
+			stats["capture_interface"] = httpCapture.Interface
+			stats["collector_running"] = httpCapture.Running.Load()
+			if started := httpCapture.StartedUnixNano.Load(); started != 0 {
+				stats["capture_started_at"] = time.Unix(0, started).UTC()
+			}
+			if httpCapture.DropAvailable.Load() {
+				stats["packet_dropped"] = httpCapture.KernelDropped.Load()
+				stats["packet_dropped_available"] = true
+			}
+			stats["received_packets"] = httpCapture.Receive.Load()
+			stats["rejected_frames"] = httpCapture.Rejected.Load()
+			stats["non_http_packets"] = httpCapture.NonHTTP.Load()
+			stats["direction_uncertain"] = httpCapture.DirectionUncertain.Load()
+			stats["capture_errors"] = httpCapture.Errors.Load()
+			stats["flow_limit_rejections"] = httpCapture.FlowLimitRejected.Load()
+			stats["total_http_transactions"] = httpCapture.Emitted.Load()
+			stats["active_flows"] = httpCapture.ActiveFlows.Load()
+			stats["parsed_requests"] = httpCapture.ParsedRequests.Load()
+			stats["parsed_responses"] = httpCapture.ParsedResponses.Load()
+			stats["incomplete_transactions"] = httpCapture.Incomplete.Load()
+			stats["tcp_buffered_bytes"] = httpCapture.BufferedBytes.Load()
+		}
+		if httpWriter != nil {
+			p50, p95, p99 := httpWriter.Latency()
+			stats["queue_depth"] = httpWriter.QueueLength()
+			stats["queue_max_depth"] = httpWriter.QueueMax()
+			stats["queue_dropped"] = httpWriter.Dropped.Load()
+			stats["sqlite_write_errors"] = httpWriter.WriteErrs.Load()
+			stats["sqlite_write_batches"] = httpWriter.Batches.Load()
+			if p50 != nil {
+				stats["sqlite_write_latency_ms"] = map[string]any{"p50": p50, "p95": p95, "p99": p99, "samples": "last 4096 batches"}
+			}
+		}
+		if store != nil {
+			if counts, err := store.HTTPStatusCounts(context.Background(), time.Now().Add(-24*time.Hour), time.Now()); err == nil {
+				stats["persisted_total"] = counts.Total
+				stats["persisted_paired"] = counts.Paired
+				stats["persisted_request_only"] = counts.RequestOnly
+				stats["persisted_incomplete"] = counts.Incomplete
+			}
+		}
+		return stats
+	}
 	adapters := []management.Adapter{}
 	for _, spec := range []struct {
 		name, origin, probe string
@@ -209,7 +309,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	adapters = append(adapters, management.NotImplemented("services"))
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(management.Wrap(api.WithHTTPAudit(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats), store), adapters)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(management.Wrap(api.WithHTTPAudit(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats), store, httpStats), adapters)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -282,6 +382,27 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			if err := dnsCapture.Run(ctx); err != nil && ctx.Err() == nil {
 				logger.Error("DNS packet capture stopped", "error", err)
 			}
+		}()
+	}
+	if httpCapture != nil {
+		writerCtx, stopHTTPWriter := context.WithCancel(context.Background())
+		writerDone := make(chan struct{})
+		go func() { defer close(writerDone); httpWriter.Run(writerCtx) }()
+		captureCtx, stopHTTPCapture := context.WithCancel(ctx)
+		captureDone := make(chan struct{})
+		go func() {
+			defer close(captureDone)
+			if err := httpCapture.Run(captureCtx); err != nil && captureCtx.Err() == nil {
+				logger.Error("HTTP capture stopped", "error", err)
+			}
+			logger.Info("HTTP capture counters", "received", httpCapture.Receive.Load(), "rejected", httpCapture.Rejected.Load(), "non_http", httpCapture.NonHTTP.Load(), "direction_uncertain", httpCapture.DirectionUncertain.Load(), "errors", httpCapture.Errors.Load(), "emitted", httpCapture.Emitted.Load(), "kernel_dropped", httpCapture.KernelDropped.Load(), "flow_limit_rejections", httpCapture.FlowLimitRejected.Load())
+		}()
+		defer func() {
+			stopHTTPCapture()
+			<-captureDone
+			stopHTTPWriter()
+			<-writerDone
+			logger.Info("HTTP persistence counters", "written", httpWriter.Written.Load(), "write_errors", httpWriter.WriteErrs.Load(), "queue_dropped", httpWriter.Dropped.Load())
 		}()
 	}
 	done := make(chan error, len(listeners))

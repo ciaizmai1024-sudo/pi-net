@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -75,6 +76,27 @@ func validateHTTPEvent(e telemetry.HTTPAuditEvent) error {
 		return invalid
 	}
 	if len(e.ContentRange) > 128 || e.ContentRange != "" && !httpContentRangePattern.MatchString(e.ContentRange) {
+		return invalid
+	}
+	if len(e.ContentType) > 127 || len(e.CacheControl) > 255 || len(e.LastModified) > 63 || len(e.Age) > 15 || len(e.CaptureSource) > 64 {
+		return invalid
+	}
+	if e.ETagHMAC != "" && (len(e.ETagHMAC) != 64 || len(e.TargetHMAC) != 64) {
+		return invalid
+	}
+	if e.ETagHMAC != "" {
+		if _, err := hex.DecodeString(e.ETagHMAC); err != nil {
+			return invalid
+		}
+	}
+	if e.FlowID != "" && (len(e.FlowID) != 32 || len(e.ID) != 32) {
+		if _, err := hex.DecodeString(e.FlowID); err != nil {
+			return invalid
+		}
+	}
+	switch e.RequestResponseStatus {
+	case "", "paired", "request_only", "incomplete":
+	default:
 		return invalid
 	}
 	if e.Status != nil && (*e.Status < 100 || *e.Status > 599) {
@@ -182,4 +204,36 @@ func (s *Store) HTTPFlowsPage(ctx context.Context, q HTTPQuery) ([]telemetry.HTT
 		out = append(out, e)
 	}
 	return out, total, rows.Err()
+}
+
+// HTTPStatusCounts reports persisted transaction states. It counts stored
+// events, not network transactions, and is unavailable when the query fails.
+type HTTPStatusCounts struct {
+	Total, Paired, RequestOnly, Incomplete int
+}
+
+func (s *Store) HTTPStatusCounts(ctx context.Context, since, until time.Time) (HTTPStatusCounts, error) {
+	var out HTTPStatusCounts
+	rows, err := s.db.QueryContext(ctx, `SELECT json_extract(payload, '$.request_response_status'), COUNT(*) FROM http_events WHERE observed_at >= ? AND observed_at <= ? GROUP BY 1`, since.UnixNano(), until.UnixNano())
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status sql.NullString
+		var n int
+		if err = rows.Scan(&status, &n); err != nil {
+			return out, err
+		}
+		out.Total += n
+		switch status.String {
+		case "paired":
+			out.Paired += n
+		case "request_only":
+			out.RequestOnly += n
+		case "incomplete":
+			out.Incomplete += n
+		}
+	}
+	return out, rows.Err()
 }

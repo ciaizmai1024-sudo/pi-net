@@ -12,9 +12,9 @@ import (
 	"pinet/adapters/sqlite"
 )
 
-// WithHTTPAudit is development-only: loopback restriction is not authentication.
-// No HTTP capture is wired up by this handler.
-func WithHTTPAudit(next http.Handler, store *sqlite.Store) http.Handler {
+// WithHTTPAudit is development-only: loopback restriction is not user
+// authentication. Remote access still requires an SSH tunnel.
+func WithHTTPAudit(next http.Handler, store *sqlite.Store, stats func() map[string]any) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", next)
 	mux.HandleFunc("GET /api/http/{kind}", func(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +35,15 @@ func WithHTTPAudit(next http.Handler, store *sqlite.Store) http.Handler {
 			http.Error(w, "HTTP storage unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		if kind == "stats" {
+			out := stats()
+			if out == nil {
+				out = map[string]any{}
+			}
+			out["database_available"] = true
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
 		q := sqlite.HTTPQuery{Limit: 50}
 		page := 1
 		v := r.URL.Query()
@@ -53,17 +62,15 @@ func WithHTTPAudit(next http.Handler, store *sqlite.Store) http.Handler {
 			}
 		}
 		q.Offset = (page - 1) * q.Limit
-		q.ClientIP = v.Get("client_ip")
-		q.Host = v.Get("host")
-		q.Method = v.Get("method")
-		q.PathClass = v.Get("path_class")
+		q.ClientIP, q.Host = v.Get("client_ip"), v.Get("host")
+		q.Method, q.PathClass = v.Get("method"), v.Get("path_class")
 		if len(q.Host) > 253 || len(q.Method) > 16 || len(q.PathClass) > 32 {
-			http.Error(w, "invalid query", 400)
+			http.Error(w, "invalid query", http.StatusBadRequest)
 			return
 		}
 		if q.ClientIP != "" {
 			if _, err := netip.ParseAddr(q.ClientIP); err != nil {
-				http.Error(w, "invalid client IP", 400)
+				http.Error(w, "invalid client IP", http.StatusBadRequest)
 				return
 			}
 		}
@@ -74,32 +81,29 @@ func WithHTTPAudit(next http.Handler, store *sqlite.Store) http.Handler {
 			if v.Has(field.name) {
 				t, err := time.Parse(time.RFC3339, v.Get(field.name))
 				if err != nil {
-					http.Error(w, "invalid time", 400)
+					http.Error(w, "invalid time", http.StatusBadRequest)
 					return
 				}
 				*field.dst = t
 			}
 		}
 		if !q.Since.IsZero() && !q.Until.IsZero() && q.Since.After(q.Until) {
-			http.Error(w, "invalid time range", 400)
+			http.Error(w, "invalid time range", http.StatusBadRequest)
 			return
 		}
 		if v.Has("range_only") {
-			q.RangeOnly, err = strconv.ParseBool(v.Get("range_only"))
+			b, err := strconv.ParseBool(v.Get("range_only"))
 			if err != nil {
-				http.Error(w, "invalid range_only", 400)
+				http.Error(w, "invalid range_only", http.StatusBadRequest)
 				return
 			}
+			q.RangeOnly = b
 		}
 		c, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		events, total, err := store.HTTPFlowsPage(c, q)
 		if err != nil {
-			http.Error(w, "database error", 500)
-			return
-		}
-		if kind == "stats" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"capture_configured": false, "capture_running": false, "matching_persisted_events": total, "queue_drops": nil, "kernel_drops": nil})
+			http.Error(w, "database error", http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"flows": events, "page": page, "page_size": q.Limit, "total": total})

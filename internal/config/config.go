@@ -13,32 +13,44 @@ import (
 )
 
 type Config struct {
-	Port                  int
-	DatabasePath          string
-	ListenAddresses       []string
-	AllowedCIDRs          []*net.IPNet
-	HostapdControlDir     string
-	APInterface           string
-	HostapdCLI            string
-	DHCPLeaseFile         string
-	DNSCaptureInterface   string
-	TLSCaptureInterface   string
-	TLSCaptureClientIP    string
-	TLSCaptureClientMAC   string
-	TLSCapturePort        int
-	TLSRetentionDays      int
-	ManagementDNSOrigin   string
-	ManagementTLSOrigin   string
-	ConntrackAccounting   bool
-	PolicyFile            string
-	EnforceDomains        bool
-	DNSFilterOnly         bool
-	FirewallBackend       string
-	EnforceMAC            bool
-	DomainFilterAddress   string
-	DomainFilterCIDR      string
-	DomainFilterClientIP  string
-	DomainFilterUpstreams []string
+	Port                      int
+	DatabasePath              string
+	ListenAddresses           []string
+	AllowedCIDRs              []*net.IPNet
+	HostapdControlDir         string
+	APInterface               string
+	HostapdCLI                string
+	DHCPLeaseFile             string
+	DNSCaptureInterface       string
+	TLSCaptureInterface       string
+	TLSCaptureClientIP        string
+	TLSCaptureClientMAC       string
+	TLSCapturePort            int
+	TLSRetentionDays          int
+	HTTPCaptureInterface      string
+	HTTPCaptureClientIP       string
+	HTTPCaptureClientIPv6     string
+	HTTPCaptureClientMAC      string
+	HTTPCapturePorts          string
+	HTTPCaptureMaxFlows       int
+	HTTPCaptureWindowBytes    int
+	HTTPCaptureHistoryBytes   int
+	HTTPCaptureMaxBufferBytes int
+	HTTPCaptureIdleSeconds    int
+	HTTPAuditKeyFile          string
+	HTTPRetentionDays         int
+	ManagementDNSOrigin       string
+	ManagementTLSOrigin       string
+	ConntrackAccounting       bool
+	PolicyFile                string
+	EnforceDomains            bool
+	DNSFilterOnly             bool
+	FirewallBackend           string
+	EnforceMAC                bool
+	DomainFilterAddress       string
+	DomainFilterCIDR          string
+	DomainFilterClientIP      string
+	DomainFilterUpstreams     []string
 }
 
 type listFlag []string
@@ -63,6 +75,18 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.TLSCaptureClientMAC, "tls-capture-client-mac", "", "Ethernet source MAC for TLS capture")
 	fs.IntVar(&c.TLSCapturePort, "tls-capture-port", 443, "TCP destination port for TLS capture")
 	fs.IntVar(&c.TLSRetentionDays, "tls-retention-days", 7, "TLS metadata retention days (1-365)")
+	fs.StringVar(&c.HTTPCaptureInterface, "http-capture-interface", "", "opt-in passive HTTP/1 capture interface; empty disables (requires CAP_NET_RAW)")
+	fs.StringVar(&c.HTTPCaptureClientIP, "http-capture-client-ip", "", "single client IPv4 for HTTP capture (optional if -http-capture-client-ipv6 is set)")
+	fs.StringVar(&c.HTTPCaptureClientIPv6, "http-capture-client-ipv6", "", "single client IPv6 for HTTP capture (optional if -http-capture-client-ip is set)")
+	fs.StringVar(&c.HTTPCaptureClientMAC, "http-capture-client-mac", "", "client Ethernet MAC for HTTP capture")
+	fs.StringVar(&c.HTTPCapturePorts, "http-capture-ports", "80", "comma separated plaintext HTTP TCP server ports (1-8 ports)")
+	fs.IntVar(&c.HTTPCaptureMaxFlows, "http-capture-max-flows", 256, "maximum tracked TCP flows for HTTP capture (1-2048)")
+	fs.IntVar(&c.HTTPCaptureWindowBytes, "http-capture-window-bytes", 4096, "per-direction TCP reassembly window in bytes (1-65535)")
+	fs.IntVar(&c.HTTPCaptureHistoryBytes, "http-capture-history-bytes", 1024, "per-direction consumed history ring in bytes (0-65535)")
+	fs.IntVar(&c.HTTPCaptureMaxBufferBytes, "http-capture-max-buffer-bytes", 8<<20, "aggregate TCP buffer budget in bytes")
+	fs.IntVar(&c.HTTPCaptureIdleSeconds, "http-capture-idle-seconds", 30, "HTTP flow idle timeout seconds (1-3600)")
+	fs.StringVar(&c.HTTPAuditKeyFile, "http-audit-key-file", "", "private 0600 HMAC key file for HTTP fingerprints; required when HTTP capture is enabled")
+	fs.IntVar(&c.HTTPRetentionDays, "http-retention-days", 7, "HTTP metadata retention days (1-365)")
 	fs.StringVar(&c.ManagementDNSOrigin, "management-dns-origin", "", "read-only DNS instance loopback origin, e.g. http://127.0.0.1:18080")
 	fs.StringVar(&c.ManagementTLSOrigin, "management-tls-origin", "", "read-only TLS instance loopback origin, e.g. http://127.0.0.1:18081")
 	fs.BoolVar(&c.ConntrackAccounting, "conntrack-accounting", false, "opt-in Linux conntrack per-flow byte/packet accounting (temporarily changes a sysctl)")
@@ -191,6 +215,26 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		}
 	} else if c.TLSCaptureClientIP != "" || c.TLSCaptureClientMAC != "" {
 		return Config{}, errors.New("TLS capture client requires an explicit capture interface")
+	}
+	if c.HTTPRetentionDays < 1 || c.HTTPRetentionDays > 365 {
+		return Config{}, errors.New("HTTP retention must be 1-365 days")
+	}
+	if c.HTTPCaptureInterface != "" {
+		mac, err := net.ParseMAC(c.HTTPCaptureClientMAC)
+		v4, v6 := net.ParseIP(c.HTTPCaptureClientIP), net.ParseIP(c.HTTPCaptureClientIPv6)
+		ports := strings.Split(c.HTTPCapturePorts, ",")
+		ok := len(ports) >= 1 && len(ports) <= 8
+		for _, x := range ports {
+			n, e := strconv.Atoi(strings.TrimSpace(x))
+			if e != nil || n < 1 || n > 65535 {
+				ok = false
+			}
+		}
+		if !validInterfaceName(c.HTTPCaptureInterface) || err != nil || len(mac) != 6 || (v4 == nil && v6 == nil) || (v4 != nil && v4.To4() == nil && c.HTTPCaptureClientIP != "") || (v6 != nil && v6.To4() != nil && c.HTTPCaptureClientIPv6 != "") || !ok || c.HTTPCaptureMaxFlows < 1 || c.HTTPCaptureMaxFlows > 2048 || c.HTTPCaptureWindowBytes < 1 || c.HTTPCaptureWindowBytes > 65535 || c.HTTPCaptureHistoryBytes < 0 || c.HTTPCaptureHistoryBytes > 65535 || c.HTTPCaptureMaxBufferBytes < 0 || c.HTTPCaptureIdleSeconds < 1 || c.HTTPCaptureIdleSeconds > 3600 || c.HTTPAuditKeyFile == "" {
+			return Config{}, errors.New("HTTP capture requires a valid interface, client MAC, one explicit IPv4 or IPv6 client, 1-8 ports, bounded buffer settings and an HMAC key file")
+		}
+	} else if c.HTTPCaptureClientIP != "" || c.HTTPCaptureClientIPv6 != "" || c.HTTPCaptureClientMAC != "" || c.HTTPAuditKeyFile != "" {
+		return Config{}, errors.New("HTTP capture client and key require an explicit capture interface")
 	}
 	if c.DNSCaptureInterface != "" && !validInterfaceName(c.DNSCaptureInterface) {
 		return Config{}, errors.New("invalid DNS capture interface name")
