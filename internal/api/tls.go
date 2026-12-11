@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -49,7 +50,9 @@ func WithTLSAudit(next http.Handler, store *sqlite.Store, stats func() map[strin
 				return
 			}
 			end := time.Now().UTC()
-			result, err := store.TLSDomains(r.Context(), end.Add(-duration), end, v.Get("search"), order)
+			queryCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			result, err := store.TLSDomains(queryCtx, end.Add(-duration), end, v.Get("search"), order)
 			if err != nil {
 				http.Error(w, "database error", http.StatusInternalServerError)
 				return
