@@ -89,6 +89,11 @@ func (m *FlowManager) Observe(key TCPFlowKey, mac string, seq uint32, syn, fin, 
 		f = nil
 	}
 	if f == nil {
+		// A trailing ACK/FIN/RST after a closed stream carries no prefix.
+		// Tracking it creates a phantom flow that can exhaust the flow table.
+		if !syn && len(payload) == 0 {
+			return nil, nil
+		}
 		if len(m.flows) >= m.maxFlows {
 			return nil, errors.New("flow limit exceeded")
 		}

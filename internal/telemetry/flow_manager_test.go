@@ -28,6 +28,18 @@ func TestFlowManagerBoundsAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestFlowManagerDoesNotTrackOrphanACK(t *testing.T) {
+	m, _ := NewFlowManager(1, 128, time.Minute)
+	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
+	now := time.Now()
+	if ev, err := m.Observe(k, "", 200, false, false, false, nil, now); err != nil || ev != nil {
+		t.Fatalf("orphan: %+v %v", ev, err)
+	}
+	k.SourcePort++
+	if _, err := m.Observe(k, "", 100, true, false, false, nil, now); err != nil {
+		t.Fatalf("phantom occupied capacity: %v", err)
+	}
+}
 func TestFlowManagerTupleReuseAndRetransmittedSYN(t *testing.T) {
 	m, _ := NewFlowManager(2, 128, time.Minute)
 	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
