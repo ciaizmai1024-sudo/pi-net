@@ -248,7 +248,11 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	var persistedCacheAt time.Time
 	var persistedErr error
 	httpStats := func() map[string]any {
-		stats := map[string]any{"capture_configured": httpCapture != nil, "collector_running": nil, "capture_interface": nil, "active_flows": nil, "packet_dropped": nil, "packet_dropped_available": false, "received_packets": nil, "rejected_frames": nil, "non_http_packets": nil, "direction_uncertain": nil, "capture_errors": nil, "flow_limit_rejections": nil, "tcp_buffered_bytes": nil, "queue_depth": nil, "queue_max_depth": nil, "queue_dropped": nil, "sqlite_write_errors": nil, "sqlite_write_batches": nil, "sqlite_write_latency_ms": nil, "total_http_transactions": nil, "parsed_requests": nil, "parsed_responses": nil, "unmatched_responses": nil, "incomplete_transactions": nil, "tcp_retransmissions": nil, "tcp_duplicate_retransmissions": nil, "tcp_unverifiable_retransmissions": nil, "tcp_overlap_conflicts": nil, "key_configured": httpKey != nil}
+		stats := map[string]any{"capture_configured": httpCapture != nil, "collector_running": nil, "capture_interface": nil, "active_flows": nil, "packet_dropped": nil, "packet_dropped_available": false, "received_packets": nil, "rejected_frames": nil, "non_http_packets": nil, "direction_uncertain": nil, "capture_errors": nil, "flow_limit_rejections": nil, "tcp_buffered_bytes": nil, "queue_depth": nil, "queue_max_depth": nil, "queue_dropped": nil, "sqlite_write_errors": nil, "sqlite_write_batches": nil, "sqlite_write_latency_ms": nil, "total_http_transactions": nil, "parsed_requests": nil, "parsed_responses": nil, "unmatched_responses": nil, "incomplete_transactions": nil, "tcp_retransmissions": nil, "tcp_duplicate_retransmissions": nil, "tcp_unverifiable_retransmissions": nil, "tcp_overlap_conflicts": nil, "key_configured": httpKey != nil,
+			"tcp_window_overflows": nil, "tcp_direct_segments": nil, "tcp_buffered_segments": nil, "tcp_discarded_bytes": nil,
+			"frames_truncated": nil, "packet_timestamps_missing": nil, "packet_timestamp_source": nil,
+			"batch_receive": nil, "batch_slots": nil, "batch_frame_buffers_bytes": nil, "socket_buffer_requested_bytes": nil,
+			"socket_buffer_effective_bytes": nil, "socket_buffer_forced": nil, "interface_statistics_available": false}
 		if httpCapture != nil {
 			stats["capture_interface"] = httpCapture.Interface
 			stats["capture_client_ip"] = cfg.HTTPCaptureClientIP
@@ -296,6 +300,19 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			stats["parsed_responses"] = httpCapture.ParsedResponses.Load()
 			stats["incomplete_transactions"] = httpCapture.Incomplete.Load()
 			stats["tcp_buffered_bytes"] = httpCapture.BufferedBytes.Load()
+			stats["tcp_window_overflows"] = httpCapture.TCPWindowOverflows.Load()
+			stats["tcp_direct_segments"] = httpCapture.TCPDirectSegments.Load()
+			stats["tcp_buffered_segments"] = httpCapture.TCPBufferedSegments.Load()
+			stats["tcp_discarded_bytes"] = httpCapture.TCPDiscardedBytes.Load()
+			stats["frames_truncated"] = httpCapture.Truncated.Load()
+			stats["packet_timestamps_missing"] = httpCapture.TimestampsMissing.Load()
+			stats["packet_timestamp_source"] = httpCapture.TimestampSourceLabel()
+			stats["batch_receive"] = httpCapture.BatchReceive.Load()
+			stats["batch_slots"] = linux.HTTPCaptureBatchSlots
+			stats["batch_frame_buffers_bytes"] = httpCapture.FrameBuffersBytes.Load()
+			stats["socket_buffer_requested_bytes"] = httpCapture.SocketBufferWant.Load()
+			stats["socket_buffer_effective_bytes"] = httpCapture.SocketBufferSet.Load()
+			stats["socket_buffer_forced"] = httpCapture.SocketBufferForced.Load()
 		}
 		if httpWriter != nil {
 			p50, p95, p99 := httpWriter.Latency()

@@ -94,6 +94,26 @@ sleep 3
 python3 "$S/http-audit-verify.py" http://127.0.0.1:18090 "$d/audit.db" v4 || { showlogs; exit 1; }
 python3 "$S/http-audit-verify.py" http://127.0.0.1:18090 "$d/audit.db" v6 || { showlogs; exit 1; }
 
+# Receive path: batching must be active, packet times must come from the
+# kernel, and the in-order pass-through must be the common case.
+python3 - "$d/audit.db" <<'PYV'
+import json, urllib.request
+s = json.load(urllib.request.urlopen("http://127.0.0.1:18090/api/http/stats", timeout=10))
+print("RECEIVE batch", s.get("batch_receive"), "slots", s.get("batch_slots"), "source", s.get("packet_timestamp_source"),
+      "missing", s.get("packet_timestamps_missing"), "truncated", s.get("frames_truncated"),
+      "direct", s.get("tcp_direct_segments"), "buffered", s.get("tcp_buffered_segments"),
+      "window_overflows", s.get("tcp_window_overflows"), "discarded_bytes", s.get("tcp_discarded_bytes"),
+      "sockbuf_want", s.get("socket_buffer_requested_bytes"), "sockbuf_effective", s.get("socket_buffer_effective_bytes"),
+      "sockbuf_forced", s.get("socket_buffer_forced"))
+assert s.get("batch_receive") is True, "recvmmsg batching is not active"
+assert str(s.get("packet_timestamp_source") or "").startswith("so_timestampns"), s.get("packet_timestamp_source")
+assert (s.get("packet_timestamps_missing") or 0) == 0, "kernel receive timestamps missing"
+assert (s.get("tcp_direct_segments") or 0) > 0, "in-order pass-through never taken"
+assert (s.get("frames_truncated") or 0) == 0, "frame buffers too small"
+assert (s.get("socket_buffer_effective_bytes") or 0) >= (s.get("socket_buffer_requested_bytes") or 0)
+PYV
+echo PASS_RECEIVE_BATCHED_KERNEL_TIMED
+
 # netem: loss, duplication and reordering must not fabricate or duplicate HTTP
 # events. The scenario sends 8 KiB POST bodies so requests span several TCP
 # segments.

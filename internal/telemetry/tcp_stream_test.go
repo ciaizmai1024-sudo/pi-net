@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"net/netip"
 	"testing"
+	"time"
 )
 
 func TestTCPStreamReorderRetransmitWrapAndFIN(t *testing.T) {
@@ -182,5 +184,138 @@ func TestTCPStreamLargeAggregatedSegmentIsChunked(t *testing.T) {
 	}
 	if s.Stats().AggregatedSegments != 1 || s.Stats().OutOfOrderSegments != 0 {
 		t.Fatalf("%+v", s.Stats())
+	}
+}
+
+func TestTCPStreamInOrderPassesThroughWithoutBuffering(t *testing.T) {
+	s, _ := NewTCPStream(1, 64, 16)
+	var got [][]byte
+	var total int
+	for _, x := range []struct {
+		seq uint32
+		msg string
+	}{{1, "abc"}, {4, "defghi"}, {10, "jklmnopqrstu"}} {
+		closed, err := s.Add(x.seq, []byte(x.msg), false, func(b []byte) error {
+			got = append(got, append([]byte(nil), b...))
+			total += len(b)
+			return nil
+		})
+		if err != nil || closed {
+			t.Fatalf("%v %v", closed, err)
+		}
+	}
+	if total != 21 || s.PendingBuffered() != 0 {
+		t.Fatalf("total=%d buffered=%d", total, s.PendingBuffered())
+	}
+	st := s.Stats()
+	if st.DirectSegments != 3 || st.BufferedSegments != 0 || st.OutOfOrderSegments != 0 || st.WindowOverflows != 0 {
+		t.Fatalf("%+v", st)
+	}
+	if string(got[0]) != "abc" || string(got[2]) != "jklmnopqrstu" {
+		t.Fatalf("%q", got)
+	}
+	// Bytes just consumed stay classifiable inside the history ring, so a full
+	// duplicate is recognised instead of silently redelivered.
+	if closed, err := s.Add(10, []byte("jklmnopqrstu"), false, func([]byte) error {
+		t.Fatal("retransmitted bytes redelivered")
+		return nil
+	}); err != nil || closed {
+		t.Fatalf("%v %v", closed, err)
+	}
+	if st := s.Stats(); st.DuplicateRetransmissions != 1 || st.Retransmissions != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTCPStreamOversizedInOrderSegmentIsNotChunkedOrDropped(t *testing.T) {
+	s, _ := NewTCPStream(1, 64, 16)
+	payload := bytes.Repeat([]byte("z"), 5000)
+	var total int
+	closed, err := s.Add(1, payload, true, func(b []byte) error { total += len(b); return nil })
+	if err != nil || !closed {
+		t.Fatalf("%v %v", closed, err)
+	}
+	if total != len(payload) {
+		t.Fatalf("total=%d", total)
+	}
+	st := s.Stats()
+	if st.AggregatedSegments != 1 || st.DirectSegments != 1 || st.BufferedSegments != 0 || st.WindowOverflows != 0 {
+		t.Fatalf("%+v", st)
+	}
+	if s.PendingBuffered() != 0 {
+		t.Fatalf("pending=%d", s.PendingBuffered())
+	}
+}
+
+func TestTCPStreamWindowOverflowCountedSeparately(t *testing.T) {
+	s, _ := NewTCPStream(1, 8, 0)
+	if _, err := s.Add(1, []byte("ab"), false, func([]byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(20, []byte("cd"), false, func([]byte) error { return nil }); !errors.Is(err, ErrTCPWindow) {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.WindowOverflows != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTCPStreamDiscardedBufferedBytesReported(t *testing.T) {
+	m, err := NewTCPDuplexManager(4, 64, 8, 1<<20, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := TCPFlowKey{Source: netip.MustParseAddr("10.1.0.2"), Destination: netip.MustParseAddr("10.1.0.1"), SourcePort: 5000, DestinationPort: 80, Interface: "v0"}
+	now := time.Now()
+	if closed, err := m.Observe(key, true, 100, true, false, false, nil, now, nil); err != nil || closed {
+		t.Fatal(err, closed)
+	}
+	if closed, err := m.Observe(key, false, 200, true, false, false, nil, now, nil); err != nil || closed {
+		t.Fatal(err, closed)
+	}
+	// Gap first, then a reset: the buffered head must be reported as lost data.
+	if _, err := m.Observe(key, false, 202, false, false, false, []byte("hello"), now, func(bool, []byte) error {
+		t.Fatal("gap bytes delivered")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := m.Observe(key, false, 300, false, false, true, nil, now, nil); err != nil || !closed {
+		t.Fatal(err, closed)
+	}
+	if st := m.Stats(); st.DiscardedBytes != 5 || st.DiscardedStreams != 1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestTCPStreamConsumeErrorPropagates(t *testing.T) {
+	s, _ := NewTCPStream(1, 8, 0)
+	if _, err := s.Add(1, []byte("abc"), false, func([]byte) error { return errors.New("nope") }); err == nil {
+		t.Fatal("fast path swallowed the consume error")
+	}
+	if _, err := s.Add(5, []byte("defg"), false, func([]byte) error { return nil }); err != nil {
+		t.Fatal(err) // buffered behind the gap, nothing delivered yet
+	}
+	if _, err := s.Add(1, []byte("abc"), false, func([]byte) error { return errors.New("nope") }); err == nil {
+		t.Fatal("buffered drain swallowed the consume error")
+	}
+}
+
+// BenchmarkTCPStreamInsertWindow keeps the buffered slow path honest: it must
+// stay linear in bytes without per-byte modulo work.
+func BenchmarkTCPStreamInsertWindow(b *testing.B) {
+	payload := bytes.Repeat([]byte("q"), 1448)
+	s, _ := NewTCPStream(1, 16384, 0)
+	off := 1
+	b.SetBytes(int64(len(payload)))
+	for range b.N {
+		if _, err := s.Add(uint32(off), payload, false, func([]byte) error { return nil }); err != nil {
+			b.Fatal(err)
+		}
+		off += 1448
+		if off > 100000 {
+			off = 1
+			s, _ = NewTCPStream(1, 16384, 0)
+		}
 	}
 }

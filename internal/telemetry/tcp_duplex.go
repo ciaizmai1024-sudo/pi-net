@@ -59,12 +59,19 @@ func (m *TCPDuplexManager) remove(k TCPFlowKey) {
 				continue
 			}
 			st := s.Stats()
+			if pending := s.PendingBuffered(); pending > 0 {
+				m.stats.DiscardedBytes += uint64(pending)
+				m.stats.DiscardedStreams++
+			}
 			m.stats.Retransmissions += st.Retransmissions
 			m.stats.DuplicateRetransmissions += st.DuplicateRetransmissions
 			m.stats.UnverifiableRetransmissions += st.UnverifiableRetransmissions
 			m.stats.OverlapConflicts += st.OverlapConflicts
 			m.stats.OutOfOrderSegments += st.OutOfOrderSegments
 			m.stats.AggregatedSegments += st.AggregatedSegments
+			m.stats.WindowOverflows += st.WindowOverflows
+			m.stats.DirectSegments += st.DirectSegments
+			m.stats.BufferedSegments += st.BufferedSegments
 			s.Clear()
 		}
 		delete(m.flows, k)
@@ -87,6 +94,9 @@ func (m *TCPDuplexManager) Stats() TCPStats {
 			out.OverlapConflicts += st.OverlapConflicts
 			out.OutOfOrderSegments += st.OutOfOrderSegments
 			out.AggregatedSegments += st.AggregatedSegments
+			out.WindowOverflows += st.WindowOverflows
+			out.DirectSegments += st.DirectSegments
+			out.BufferedSegments += st.BufferedSegments
 		}
 	}
 	return out

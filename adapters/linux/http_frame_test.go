@@ -33,7 +33,7 @@ func TestParseHTTPFrameBidirectionalAndMAC(t *testing.T) {
 	clientMAC := []byte{2, 0, 0, 0, 0, 2}
 	up := httpTestFrame([]byte{2, 0, 0, 0, 0, 9}, clientMAC, "10.77.0.2", "10.77.0.9", 5555, 80, 0x10, 100, "GET / HTTP/1.1\r\n")
 	f, ok := ParseHTTPFrame(up, client, netip.Addr{}, clientMAC)
-	if !ok || !f.FromClient || f.SYN || !f.ACK || f.ClientPort != 5555 || f.ServerPort != 80 || string(f.Payload) != "GET / HTTP/1.1\r\n" || f.ClientMAC != "02:00:00:00:00:02" {
+	if !ok || !f.FromClient || f.SYN || !f.ACK || f.ClientPort != 5555 || f.ServerPort != 80 || string(f.Payload) != "GET / HTTP/1.1\r\n" {
 		t.Fatalf("%+v %v", f, ok)
 	}
 	down := httpTestFrame(clientMAC, []byte{2, 0, 0, 0, 0, 9}, "10.77.0.9", "10.77.0.2", 80, 5555, 0x10, 500, "HTTP/1.1 200 OK\r\n")

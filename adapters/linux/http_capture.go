@@ -58,20 +58,39 @@ type HTTPCapture struct {
 	OutOfOrder         atomic.Uint64
 	Aggregated         atomic.Uint64
 	KernelDropped      atomic.Uint64
+	// Truncated counts frames the kernel reported as longer than the frame
+	// buffer, so their TCP payload is only partially observed.
+	Truncated         atomic.Uint64
+	TimestampsMissing atomic.Uint64
+	// TimestampSource says which clock stamped the packets: a kernel socket
+	// timestamp, the application clock, or unknown before the socket exists.
+	TimestampSource     atomic.Value
+	SocketBufferSet     atomic.Int64
+	SocketBufferWant    atomic.Int64
+	FrameBuffersBytes   atomic.Int64
+	TCPWindowOverflows  atomic.Uint64
+	TCPDirectSegments   atomic.Uint64
+	TCPBufferedSegments atomic.Uint64
+	TCPDiscardedBytes   atomic.Uint64
+	TCPTailDrops        atomic.Uint64
 	// Interface-level counters come from sysfs and are a different measure
 	// than the AF_PACKET socket statistics counter: they count the interface,
 	// not this socket's receive buffer. Both are reported, never mixed.
-	IfRxPackets      atomic.Uint64
-	IfrxDropped      atomic.Uint64
-	IfRxMissed       atomic.Uint64
-	IfRxErrors       atomic.Uint64
-	IfStatisticsSeen atomic.Bool
-	ActiveFlows      atomic.Uint64
-	BufferedBytes    atomic.Uint64
-	Running          atomic.Bool
-	DropAvailable    atomic.Bool
-	ifBaseline       ifStatistics
-	StartedUnixNano  atomic.Int64
+	IfRxPackets        atomic.Uint64
+	IfrxDropped        atomic.Uint64
+	IfRxMissed         atomic.Uint64
+	IfRxErrors         atomic.Uint64
+	IfStatisticsSeen   atomic.Bool
+	SocketBufferForced atomic.Bool
+	// BatchReceive reports whether recvmmsg batching is active; it is true from
+	// the start of Run unless the kernel rejects the call.
+	BatchReceive    atomic.Bool
+	ActiveFlows     atomic.Uint64
+	BufferedBytes   atomic.Uint64
+	Running         atomic.Bool
+	DropAvailable   atomic.Bool
+	ifBaseline      ifStatistics
+	StartedUnixNano atomic.Int64
 	// internal, set by Run
 	streams map[telemetry.TCPFlowKey]*httpAuditFlow
 	manager *telemetry.TCPDuplexManager
@@ -212,11 +231,24 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 	if c.SocketBufferBytes > 0 {
 		// SO_RCVBUF is capped by net.core.rmem_max; SO_RCVBUFFORCE needs
 		// CAP_NET_ADMIN and is what actually honours the configured budget.
-		if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, c.SocketBufferBytes); err != nil {
-			if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, c.SocketBufferBytes); err != nil {
-				return fmt.Errorf("set HTTP packet socket buffer: %w", err)
-			}
+		forced := false
+		if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, c.SocketBufferBytes); err == nil {
+			forced = true
+		} else if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, c.SocketBufferBytes); err != nil {
+			return fmt.Errorf("set HTTP packet socket buffer: %w", err)
 		}
+		c.SocketBufferWant.Store(int64(c.SocketBufferBytes))
+		c.SocketBufferForced.Store(forced)
+		// The kernel stores twice the requested value and returns that, so the
+		// effective size is read back rather than assumed.
+		if v, e := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF); e == nil {
+			c.SocketBufferSet.Store(int64(v))
+		}
+	}
+	if source, err := enableKernelSocketTimestamps(fd); err == nil {
+		c.TimestampSource.Store(source)
+	} else {
+		c.TimestampSource.Store("application_clock")
 	}
 	if err = unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ALL), Ifindex: iface.Index}); err != nil {
 		return err
@@ -229,6 +261,7 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 	}
 	c.StartedUnixNano.Store(time.Now().UnixNano())
 	c.Running.Store(true)
+	c.BatchReceive.Store(true)
 	defer c.Running.Store(false)
 
 	readDrops := func() {
@@ -248,7 +281,6 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			delete(c.streams, k)
 		}
 	}
-	packet := make([]byte, 65535)
 	var sampled time.Time
 	sample := func(now time.Time) {
 		if now.Sub(sampled) < time.Second {
@@ -260,6 +292,10 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		readDrops()
 		c.reportInterfaceStatistics()
 		st := manager.Stats()
+		c.TCPWindowOverflows.Store(st.WindowOverflows)
+		c.TCPDirectSegments.Store(st.DirectSegments)
+		c.TCPBufferedSegments.Store(st.BufferedSegments)
+		c.TCPDiscardedBytes.Store(st.DiscardedBytes)
 		c.Retransmissions.Store(st.Retransmissions)
 		c.DupRetransmissions.Store(st.DuplicateRetransmissions)
 		c.Unverifiable.Store(st.UnverifiableRetransmissions)
@@ -274,22 +310,14 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		sampled = now
 	}
 
-	observe := func(now time.Time) {
-		if ctx.Err() != nil {
-			return
-		}
-		n, _, e := unix.Recvfrom(fd, packet, 0)
-		if e != nil {
-			if e == unix.EAGAIN || e == unix.EWOULDBLOCK || e == unix.EINTR {
-				sample(now)
-				return
-			}
-			c.Errors.Add(1)
-			return
-		}
+	macLabel := c.ClientMAC.String()
+	// handle processes one observed frame. at is the packet's receive time in
+	// the socket's timestamp clock, ref is the application clock of the batch,
+	// and they are deliberately kept separate: queue or batch delay must not
+	// move a packet into a later accounting window.
+	handle := func(packet []byte, at, ref time.Time) {
 		c.Receive.Add(1)
-		sample(now)
-		frame, ok := ParseHTTPFrame(packet[:n], c.ClientIPv4, c.ClientIPv6, c.ClientMAC)
+		frame, ok := ParseHTTPFrame(packet, c.ClientIPv4, c.ClientIPv6, c.ClientMAC)
 		if !ok {
 			c.Rejected.Add(1)
 			return
@@ -308,7 +336,7 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		key := telemetry.TCPFlowKey{Source: frame.ClientIP, Destination: frame.ServerIP, SourcePort: frame.ClientPort, DestinationPort: frame.ServerPort, Interface: c.Interface}
 		audit := c.streams[key]
 		if audit != nil {
-			audit.observedAt = now
+			audit.observedAt = at
 		}
 		if audit == nil {
 			switch httpPayloadKind(frame.Payload) {
@@ -323,7 +351,7 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			}
 			stream, err := telemetry.NewHTTPStream(c.Key, 8, func(t telemetry.HTTPTransaction) {
 				event := telemetry.HTTPAuditEventFrom(t, telemetry.HTTPAuditContext{
-					ClientIP: frame.ClientIP.String(), ClientMAC: frame.ClientMAC, ServerIP: frame.ServerIP.String(),
+					ClientIP: frame.ClientIP.String(), ClientMAC: macLabel, ServerIP: frame.ServerIP.String(),
 					ClientPort: frame.ClientPort, ServerPort: frame.ServerPort, Interface: c.Interface,
 					ObservedAt: audit.observedAt, FlowID: id, CaptureSource: "passive_af_packet_http1",
 				})
@@ -345,10 +373,14 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 				c.Errors.Add(1)
 				return
 			}
-			audit = &httpAuditFlow{stream: stream, id: id, observedAt: now}
+			audit = &httpAuditFlow{stream: stream, id: id, observedAt: at}
 			c.streams[key] = audit
 		}
-		closed, err := manager.Observe(key, frame.FromClient, frame.Sequence, frame.SYN, frame.FIN, frame.RST, frame.Payload, now, func(fromClient bool, b []byte) error {
+		// Flow bookkeeping uses the application clock, not the packet timestamp:
+		// a reordered or delayed packet has an older receive time and must not
+		// look like a flow restart. The packet time stays available for report
+		// attribution, where it is the correct clock.
+		closed, err := manager.Observe(key, frame.FromClient, frame.Sequence, frame.SYN, frame.FIN, frame.RST, frame.Payload, ref, func(fromClient bool, b []byte) error {
 			if e := audit.stream.Feed(fromClient, b); e != nil {
 				return e
 			}
@@ -379,6 +411,14 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		}
 	}
 
+	batch, msgs := newCaptureBatch(httpCaptureBatchSlots)
+	footprint := 0
+	for i := range batch {
+		footprint += cap(batch[i].buf) + cap(batch[i].oob)
+	}
+	c.FrameBuffersBytes.Store(int64(footprint))
+	batched := true
+	fallbackSlot := captureSlot{buf: make([]byte, httpCaptureFrameMax), oob: make([]byte, 64)}
 	for {
 		if ctx.Err() != nil {
 			for k := range c.streams {
@@ -387,6 +427,65 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			}
 			return nil
 		}
-		observe(time.Now())
+		if !batched {
+			// A kernel or libc that rejects recvmmsg still works through the
+			// single-datagram path; the difference is only syscall overhead.
+			n, oobn, _, _, e := unix.Recvmsg(fd, fallbackSlot.buf, fallbackSlot.oob, 0)
+			if e != nil {
+				if e == unix.EAGAIN || e == unix.EINTR {
+					sample(time.Now())
+					continue
+				}
+				c.Errors.Add(1)
+				continue
+			}
+			ref := time.Now()
+			at, ok := kernelSocketTimestamp(fallbackSlot.oob[:oobn])
+			if !ok {
+				c.TimestampsMissing.Add(1)
+				at = ref
+			}
+			handle(fallbackSlot.buf[:n], at, ref)
+			sample(ref)
+			continue
+		}
+		n, e := recvmmsgFrames(fd, msgs)
+		if e != nil {
+			switch e {
+			case unix.EAGAIN, unix.EINTR:
+				sample(time.Now())
+			case unix.ENOSYS, unix.EOPNOTSUPP, unix.EINVAL, unix.ENOTTY, unix.EMSGSIZE:
+				batched = false
+				c.BatchReceive.Store(false)
+			default:
+				c.Errors.Add(1)
+			}
+			continue
+		}
+		ref := time.Now()
+		for i := 0; i < n; i++ {
+			length := int(msgs[i].n)
+			if msgs[i].hdr.Flags&unix.MSG_TRUNC != 0 {
+				c.Truncated.Add(1)
+			}
+			if length <= 0 || length > len(batch[i].buf) {
+				continue
+			}
+			at, ok := kernelSocketTimestamp(batch[i].oob)
+			if !ok {
+				c.TimestampsMissing.Add(1)
+				at = ref
+			}
+			handle(batch[i].buf[:length], at, ref)
+		}
+		sample(ref)
 	}
+}
+
+// TimestampSourceLabel reports which clock stamped observed packets.
+func (c *HTTPCapture) TimestampSourceLabel() string {
+	if v, ok := c.TimestampSource.Load().(string); ok && v != "" {
+		return v
+	}
+	return "unknown"
 }

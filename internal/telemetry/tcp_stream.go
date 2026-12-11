@@ -1,12 +1,20 @@
 package telemetry
 
-import "errors"
+import (
+	"bytes"
+	"errors"
+)
 
 var (
 	ErrTCPWindow   = errors.New("TCP reassembly window exceeded")
 	ErrTCPOverlap  = errors.New("conflicting buffered TCP overlap")
 	ErrTCPAfterFIN = errors.New("TCP data after FIN")
 )
+
+var zeroByte = []byte{0}
+
+// ones is used to mark presence in one copy instead of a per-byte loop.
+var ones = bytes.Repeat([]byte{1}, 65536)
 
 // TCPStream is a bounded, sliding, unidirectional sequence window. The caller
 // must establish next from a seen SYN/SYN-ACK (ISN+1); it does not infer a
@@ -18,14 +26,18 @@ var (
 // closed. Already-consumed bytes are not retained, so retransmissions entirely
 // before next are ignored, and their content cannot be checked for conflict.
 // Serial-number comparisons assume an active window smaller than 2^31 bytes.
+//
+// Steady-state in-order delivery never buffers: the segment is handed straight
+// to the consumer, which keeps the hot path free of an extra per-byte copy.
 type TCPStream struct {
-	next    uint32
-	data    []byte
-	present []bool
-	head    int
-	finSet  bool
-	finSeq  uint32
-	closed  bool
+	next     uint32
+	data     []byte
+	present  []byte
+	head     int
+	buffered int
+	finSet   bool
+	finSeq   uint32
+	closed   bool
 	// history is a fixed ring of already-consumed bytes, used only to classify
 	// retransmissions. It is not a guarantee of stream content: once a byte
 	// leaves the ring the classification becomes unverifiable.
@@ -43,6 +55,20 @@ type TCPStats struct {
 	OverlapConflicts            uint64
 	OutOfOrderSegments          uint64
 	AggregatedSegments          uint64
+	// WindowOverflows counts segments that fell outside the reassembly window,
+	// which is a reassembly-level loss distinct from a socket drop.
+	WindowOverflows uint64
+	// DirectSegments counts in-order segments handed to the consumer without
+	// buffering, and BufferedSegments those that entered the window. Both are
+	// throughput diagnostics, not correctness claims.
+	DirectSegments   uint64
+	BufferedSegments uint64
+	// DiscardedBytes is buffered stream data thrown away because a flow ended
+	// (reset, idle expiry, parser rejection or limit). It is reassembly-level
+	// data loss and is never counted as observed payload.
+	DiscardedBytes uint64
+	// DiscardedStreams counts flows that ended with data still buffered.
+	DiscardedStreams uint64
 }
 
 // NewTCPStream creates one direction. window is the reassembly buffer and
@@ -53,7 +79,7 @@ func NewTCPStream(next uint32, window, history int) (*TCPStream, error) {
 	if window < 1 || window > 65535 || history < 0 || history > 65535 || window+history > 131070 {
 		return nil, ErrTCPWindow
 	}
-	s := &TCPStream{next: next, data: make([]byte, window), present: make([]bool, window)}
+	s := &TCPStream{next: next, data: make([]byte, window), present: make([]byte, window)}
 	if history > 0 {
 		s.history = make([]byte, history)
 	}
@@ -80,16 +106,40 @@ func (s *TCPStream) Add(seq uint32, payload []byte, fin bool, consume func([]byt
 	if len(payload) == 0 && !fin {
 		return false, nil
 	}
+	rel := int64(int32(seq - s.next))
+	// Fast path: the segment continues the stream exactly and nothing is
+	// buffered, so there is nothing to reassemble. Pass the bytes straight to
+	// the consumer; only the bounded classification history keeps a copy. A
+	// segment larger than the window (an offload-aggregated observation at the
+	// tap) is still one logical stream and is passed through in full.
+	if rel == 0 && s.buffered == 0 && !s.finSet && len(payload) > 0 {
+		if consume == nil {
+			return false, errors.New("TCP consumer unavailable")
+		}
+		if len(payload) > len(s.data) {
+			s.stats.AggregatedSegments++
+		}
+		s.stats.DirectSegments++
+		if err := consume(payload); err != nil {
+			return false, err
+		}
+		s.appendHistory(s.next, payload)
+		s.next += uint32(len(payload))
+		if fin {
+			s.finSet, s.finSeq = true, seq+uint32(len(payload))
+			s.next++
+			s.closed = true
+			return true, nil
+		}
+		return false, nil
+	}
 	// AggregatedSegments counts observations that arrived as one oversized
-	// offload-aggregated segment and were fed through in window-sized pieces; it is
-	// not evidence of network reordering.
-	//
-	// A single observation may carry a large offload-aggregated segment
-	// (GRO/GSO/TSO at an AF_PACKET tap). Feed it through in window-sized
-	// contiguous pieces instead of failing: this is one logical stream.
+	// offload-aggregated segment and were fed through in window-sized pieces;
+	// it is not evidence of network reordering.
 	if len(payload) > len(s.data) {
 		chunk := len(s.data) / 2
 		if chunk < 1 {
+			s.stats.WindowOverflows++
 			return false, ErrTCPWindow
 		}
 		s.stats.AggregatedSegments++
@@ -113,17 +163,17 @@ func (s *TCPStream) Add(seq uint32, payload []byte, fin bool, consume func([]byt
 	}
 	// Check FIN against the live window and any already-buffered bytes beyond it.
 	if fin && !s.finSet {
-		d := int64(int32(finSeq - s.next))
+		d := int64(finSeq - s.next)
 		if d < 0 || d > int64(len(s.data)) {
+			s.stats.WindowOverflows++
 			return false, ErrTCPWindow
 		}
 		for i := int(d); i < len(s.data); i++ {
-			if s.present[(s.head+i)%len(s.data)] {
+			if s.present[(s.head+i)%len(s.data)] != 0 {
 				return false, ErrTCPAfterFIN
 			}
 		}
 	}
-	rel := int64(int32(seq - s.next))
 	if rel < 0 {
 		s.stats.Retransmissions++
 		switch s.compareHistory(seq, payload) {
@@ -148,44 +198,51 @@ func (s *TCPStream) Add(seq uint32, payload []byte, fin bool, consume func([]byt
 		s.stats.OutOfOrderSegments++
 	}
 	if rel > int64(len(s.data)) || int64(len(payload)) > int64(len(s.data))-rel {
+		s.stats.WindowOverflows++
 		return false, ErrTCPWindow
 	}
 	if s.finSet && int64(int32(finSeq-s.finSeq)) > 0 {
 		return false, ErrTCPAfterFIN
 	}
-	// First check all overlaps before mutating the buffer.
-	for i, b := range payload {
-		j := (s.head + int(rel) + i) % len(s.data)
-		if s.present[j] && s.data[j] != b {
-			s.stats.OverlapConflicts++
-			return false, ErrTCPOverlap
+	off := int(rel)
+	// Check every overlap before mutating the buffer, then insert. The window is
+	// a ring, so one insert spans at most two contiguous ranges.
+	for k := 0; k < 2; k++ {
+		st, ps, n := s.span(off, len(payload), k)
+		if n == 0 {
+			break
+		}
+		if s.buffered == 0 {
+			continue // nothing can overlap
+		}
+		for i := 0; i < n; i++ {
+			if s.present[st+i] != 0 && s.data[st+i] != payload[ps+i] {
+				s.stats.OverlapConflicts++
+				return false, ErrTCPOverlap
+			}
 		}
 	}
-	for i, b := range payload {
-		j := (s.head + int(rel) + i) % len(s.data)
-		s.data[j] = b
-		s.present[j] = true
+	// BufferedSegments counts inserts into the window; an offload-aggregated
+	// observation can contribute several inserts, so it is a throughput
+	// diagnostic and not a count of network segments.
+	s.stats.BufferedSegments++
+	for k := 0; k < 2; k++ {
+		st, ps, n := s.span(off, len(payload), k)
+		if n == 0 {
+			break
+		}
+		copy(s.data[st:st+n], payload[ps:ps+n])
+		// Presence is a 0/1 array, so the number of previously unset positions
+		// is counted in one pass and the marks are written in one copy.
+		s.buffered += bytes.Count(s.present[st:st+n], zeroByte)
+		copy(s.present[st:st+n], ones[:n])
 	}
 	if fin {
 		s.finSet = true
 		s.finSeq = finSeq
 	}
-	for s.present[s.head] {
-		n := 0
-		for s.head+n < len(s.data) && s.present[s.head+n] {
-			n++
-		}
-		if consume == nil {
-			return false, errors.New("TCP consumer unavailable")
-		}
-		if err := consume(s.data[s.head : s.head+n]); err != nil {
-			return false, err
-		}
-		s.appendHistory(s.next, s.data[s.head:s.head+n])
-		clear(s.data[s.head : s.head+n])
-		clear(s.present[s.head : s.head+n])
-		s.head = (s.head + n) % len(s.data)
-		s.next += uint32(n)
+	if err := s.drain(consume); err != nil {
+		return false, err
 	}
 	if s.finSet && s.next == s.finSeq {
 		s.next++
@@ -194,10 +251,52 @@ func (s *TCPStream) Add(seq uint32, payload []byte, fin bool, consume func([]byt
 	}
 	return false, nil
 }
+
+// span returns the k-th contiguous index range (start, length) for the window
+// offset range [off, off+n). The second range is (0, 0) when no wrap occurs.
+func (s *TCPStream) span(off, n, k int) (dataStart, payloadStart, length int) {
+	start := s.head + off
+	if start >= len(s.data) {
+		start -= len(s.data)
+	}
+	first := min(n, len(s.data)-start)
+	if k == 0 {
+		return start, 0, first
+	}
+	if n-first <= 0 {
+		return 0, 0, 0
+	}
+	return 0, first, n - first
+}
+
+// drain delivers every contiguous run that starts at the window head.
+func (s *TCPStream) drain(consume func([]byte) error) error {
+	for s.buffered > 0 && s.present[s.head] != 0 {
+		n := 1
+		for s.head+n < len(s.data) && s.present[s.head+n] != 0 {
+			n++
+		}
+		if consume == nil {
+			return errors.New("TCP consumer unavailable")
+		}
+		if err := consume(s.data[s.head : s.head+n]); err != nil {
+			return err
+		}
+		s.appendHistory(s.next, s.data[s.head:s.head+n])
+		clear(s.data[s.head : s.head+n])
+		clear(s.present[s.head : s.head+n])
+		s.buffered -= n
+		s.head = (s.head + n) % len(s.data)
+		s.next += uint32(n)
+	}
+	return nil
+}
+
 func (s *TCPStream) Clear() {
 	clear(s.data)
 	clear(s.present)
 	clear(s.history)
+	s.buffered = 0
 	s.historyLen = 0
 	s.historyPos = 0
 }
@@ -205,7 +304,11 @@ func (s *TCPStream) Clear() {
 // BufferedBytes reports the fixed per-direction payload, presence and consumed
 // history arrays. It excludes Go object, map and temporary packet overhead.
 func (s *TCPStream) BufferedBytes() int { return cap(s.data)*2 + cap(s.history) }
-func (s *TCPStream) Stats() TCPStats    { return s.stats }
+
+// PendingBuffered reports reassembled bytes that have not reached the consumer,
+// for example because a gap or a reset ended the flow.
+func (s *TCPStream) PendingBuffered() int { return s.buffered }
+func (s *TCPStream) Stats() TCPStats      { return s.stats }
 
 const (
 	historyAbsent = iota
@@ -236,8 +339,12 @@ func (s *TCPStream) compareHistory(seq uint32, payload []byte) int {
 		checked = available
 	}
 	base := (s.historyPos + int(offset)) % len(s.history)
-	for i := int64(0); i < checked; i++ {
-		if s.history[(base+int(i))%len(s.history)] != payload[i] {
+	for i := 0; i < int(checked); i++ {
+		idx := base + i
+		if idx >= len(s.history) {
+			idx -= len(s.history)
+		}
+		if s.history[idx] != payload[i] {
 			return historyConflict
 		}
 	}
@@ -247,7 +354,9 @@ func (s *TCPStream) compareHistory(seq uint32, payload []byte) int {
 	return historyDuplicate
 }
 
-// appendHistory stores newly consumed contiguous bytes beginning at seq.
+// appendHistory stores newly consumed contiguous bytes beginning at seq. Only
+// the last `capacity` bytes can stay, so the leading part of a large consume is
+// dropped rather than copied twice.
 func (s *TCPStream) appendHistory(seq uint32, b []byte) {
 	capacity := len(s.history)
 	if capacity == 0 || len(b) == 0 {
@@ -273,8 +382,14 @@ func (s *TCPStream) appendHistory(seq uint32, b []byte) {
 		s.historyLen = max(0, s.historyLen-drop)
 		offset -= int64(drop)
 	}
-	for i := 0; i < len(b); i++ {
-		s.history[(s.historyPos+int(offset)+i)%capacity] = b[i]
+	start := s.historyPos + int(offset)
+	if start >= capacity {
+		start -= capacity
+	}
+	first := min(len(b), capacity-start)
+	copy(s.history[start:start+first], b[:first])
+	if len(b)-first > 0 {
+		copy(s.history[:len(b)-first], b[first:])
 	}
 	s.historyLen = min(capacity, max(s.historyLen, int(offset)+len(b)))
 }

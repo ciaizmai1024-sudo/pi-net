@@ -273,8 +273,180 @@ def _one(ip, port, path, host):
         c.close()
 
 
+class MusicHandler(http.server.BaseHTTPRequestHandler):
+    """Paced synthetic media source. MUSIC_MBPS paces each connection, so the
+    aggregate rate is streams x target; MUSIC_BYTES sets the object size."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _headers(self, extra):
+        h = {"Content-Type": "audio/mpeg", "Accept-Ranges": "bytes", "Cache-Control": "max-age=31536000",
+             "ETag": "test-etag-music-001", "Age": "1", "Last-Modified": "Tue, 10 Nov 2025 09:00:00 GMT"}
+        h.update(extra)
+        for k, v in h.items():
+            self.send_header(k, v)
+
+    def _mbps(self):
+        q = self.path.partition("?")[2]
+        for part in q.split("&"):
+            k, _, v = part.partition("=")
+            if k == "mbps":
+                try:
+                    return max(0.0, float(v))
+                except ValueError:
+                    return float(os.environ.get("MUSIC_MBPS", "0"))
+        return float(os.environ.get("MUSIC_MBPS", "0"))
+
+    def _paced(self, total):
+        mbps = self._mbps()
+        chunk, buf = 65536, b"\x00" * 65536
+        start, sent = time.monotonic(), 0
+        while sent < total:
+            n = min(chunk, total - sent)
+            self.wfile.write(buf[:n])
+            self.wfile.flush()
+            sent += n
+            if mbps > 0:
+                delay = sent * 8.0 / (mbps * 1e6) - (time.monotonic() - start)
+                if delay > 0:
+                    time.sleep(delay)
+
+    def _object_bytes(self):
+        q = self.path.partition("?")[2]
+        for part in q.split("&"):
+            k, _, v = part.partition("=")
+            if k == "bytes":
+                try:
+                    return max(1, min(200000000, int(v)))
+                except ValueError:
+                    break
+        return int(os.environ.get("MUSIC_BYTES", "9736403"))
+
+    def do_GET(self):
+        total = self._object_bytes()
+        rng = self.headers.get("Range")
+        if self.path.startswith("/track"):
+            if rng and rng != "bytes=0-":
+                a, _, b = rng[6:].partition("-")
+                start = int(a)
+                end = int(b) if b else total - 1
+                end = min(end, total - 1)
+                n = max(0, end - start + 1)
+                self.send_response(206)
+                self._headers({"Content-Length": str(n), "Content-Range": "bytes %d-%d/%d" % (start, end, total)})
+                self.end_headers()
+                self._paced(n)
+            else:
+                self.send_response(206 if rng else 200)
+                self._headers({"Content-Length": str(total)} if not rng else
+                              {"Content-Length": str(total), "Content-Range": "bytes 0-%d/%d" % (total - 1, total)})
+                self.end_headers()
+                self._paced(total)
+        else:
+            n = min(total, 100000)
+            self.send_response(200)
+            self._headers({"Content-Length": str(n)})
+            self.end_headers()
+            self._paced(n)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self._headers({"Content-Length": str(self._object_bytes())})
+        self.end_headers()
+
+
+def music_client(ip, port):
+    import json
+
+    streams = int(os.environ.get("MUSIC_STREAMS", "3"))
+    kind = os.environ.get("MUSIC_KIND", "get")
+    stagger = float(os.environ.get("MUSIC_STAGGER", "0"))
+    size = int(os.environ.get("MUSIC_BYTES", "9736403"))
+    mbps = os.environ.get("MUSIC_MBPS", "0")
+    out, lock = [], threading.Lock()
+
+    def read_all(r):
+        n = 0
+        while True:
+            b = r.read(65536)
+            if not b:
+                return n
+            n += len(b)
+
+    def worker(i):
+        got, reqs, status, err = 0, 0, None, None
+        t0 = time.monotonic()
+        try:
+            if kind == "short":
+                for k in range(5):
+                    c = http.client.HTTPConnection(ip, int(port), timeout=60)
+                    c.request("GET", "/small%d-%d?bytes=%d&mbps=%s" % (i, k, min(size, 80000), mbps),
+                              headers={"Host": "openapi.music.163.com"})
+                    r = c.getresponse()
+                    status = r.status
+                    got += read_all(r)
+                    reqs += 1
+                    c.close()
+            else:
+                c = http.client.HTTPConnection(ip, int(port), timeout=300)
+                if kind == "get":
+                    c.request("GET", "/track?sig=SECRET-TRACK-%d&bytes=%d&mbps=%s" % (i, size, mbps),
+                              headers={"Host": "iot102.music.126.net", "Range": "bytes=0-"})
+                    r = c.getresponse()
+                    status, got, reqs = r.status, read_all(r), 1
+                elif kind == "range":
+                    off = 0
+                    while off < size:
+                        end = min(off + 262143, size - 1)
+                        c.request("GET", "/track?sig=SECRET-RANGE-%d&bytes=%d&mbps=%s" % (i, size, mbps),
+                                  headers={"Host": "iot201.music.126.net", "Range": "bytes=%d-%d" % (off, end)})
+                        r = c.getresponse()
+                        status = r.status
+                        got += read_all(r)
+                        reqs += 1
+                        off = end + 1
+                else:  # keepalive: many small objects on one connection
+                    for k in range(max(1, size // 100000)):
+                        c.request("GET", "/small%d-%d?bytes=%d&mbps=%s" % (i, k, min(size, 100000), mbps),
+                                  headers={"Host": "p1.music.126.net"})
+                        r = c.getresponse()
+                        status = r.status
+                        got += read_all(r)
+                        reqs += 1
+                c.close()
+        except Exception as e:
+            err = type(e).__name__
+        with lock:
+            out.append({"stream": i, "bytes": got, "requests": reqs, "status": status, "seconds": round(time.monotonic() - t0, 2), "error": err})
+
+    threads = []
+    for i in range(streams):
+        t = threading.Thread(target=worker, args=(i,))
+        t.start()
+        threads.append(t)
+        if stagger:
+            time.sleep(stagger)
+    for t in threads:
+        t.join()
+    seconds = max([x["seconds"] for x in out] or [0])
+    print(json.dumps({"kind": kind, "streams": streams, "target_mbps_each": float(os.environ.get("MUSIC_MBPS", "0")),
+                      "object_bytes": size, "total_bytes": sum(x["bytes"] for x in out), "requests": sum(x["requests"] for x in out),
+                      "seconds": seconds, "aggregate_mbps": round(8 * sum(x["bytes"] for x in out) / max(0.001, seconds) / 1e6, 2),
+                      "per_stream": out}, sort_keys=True))
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
+    if what == "music-server":
+        s = http.server.ThreadingHTTPServer((sys.argv[2], int(sys.argv[3])), MusicHandler)
+        s.daemon_threads = True
+        s.serve_forever()
+    if what == "music-client":
+        music_client(sys.argv[2], sys.argv[3])
+        raise SystemExit(0)
     if what in ("server", "server6"):
         serve(sys.argv[2], sys.argv[3], v6=what == "server6")
         while True:

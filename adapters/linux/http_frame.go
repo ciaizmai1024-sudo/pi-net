@@ -7,10 +7,12 @@ import (
 )
 
 // HTTPFrame is one observed TCP segment plus its payload, which aliases the
-// caller's frame buffer and must not be retained after the call returns.
+// caller's frame buffer and must not be retained after the call returns. The
+// Ethernet address is validated against the configured client NIC but is not
+// copied: the caller already holds the configured client MAC, and copying a
+// string per observed segment costs an allocation in the receive path.
 type HTTPFrame struct {
 	ClientIP, ServerIP     netip.Addr
-	ClientMAC              string
 	ClientPort, ServerPort uint16
 	FromClient             bool
 	Sequence               uint32
@@ -104,10 +106,8 @@ func ParseHTTPFrame(frame []byte, clientIPv4, clientIPv6 netip.Addr, mac net.Har
 	// this is link-layer observation, not authenticated device identity.
 	if match(src) && string(frame[6:12]) == string(mac) && frame[0]&1 == 0 {
 		out = set(HTTPFrame{ClientIP: src, ServerIP: dst, ClientPort: sp, ServerPort: dp, FromClient: true})
-		out.ClientMAC = net.HardwareAddr(frame[6:12]).String()
 	} else if match(dst) && string(frame[:6]) == string(mac) && frame[6]&1 == 0 {
 		out = set(HTTPFrame{ClientIP: dst, ServerIP: src, ClientPort: dp, ServerPort: sp})
-		out.ClientMAC = mac.String()
 	} else {
 		return HTTPFrame{}, false
 	}
