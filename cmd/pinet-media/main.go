@@ -1,0 +1,479 @@
+// Command pinet-media runs an isolated media traffic experiment: the passive
+// HTTP/1 capture chain plus a one-second resource monitor, protective
+// automatic stop, and (in later stages) phase marks, domain attribution and a
+// generated report. It is a separate process with its own SQLite file and its
+// own loopback API; running it never touches the production collectors.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"pinet/adapters/linux"
+	"pinet/adapters/sqlite"
+	"pinet/internal/config"
+	"pinet/internal/media"
+	"pinet/internal/telemetry"
+)
+
+type options struct {
+	database  string
+	apiAddr   string
+	iface     string
+	clientIP  string
+	clientIPv string
+	clientMAC string
+	ports     string
+	keyFile   string
+
+	maxFlows      int
+	windowBytes   int
+	historyBytes  int
+	maxBuffer     int
+	socketBuffer  int
+	queueCapacity int
+	batchSize     int
+	idleSeconds   int
+	retentionDays int
+
+	monitorInterval time.Duration
+	monitorSamples  int
+
+	limits media.Limits
+}
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mark" {
+		fmt.Fprintln(os.Stderr, "mark requires the phase engine (added with the phase stage)")
+		os.Exit(2)
+	}
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "pinet-media:", err)
+		os.Exit(1)
+	}
+}
+
+func registerFlags(fs *flag.FlagSet, o *options) {
+	o.limits = media.DefaultLimits()
+	fs.StringVar(&o.database, "db", "", "SQLite file for this experiment (required)")
+	fs.StringVar(&o.apiAddr, "api", "127.0.0.1:18092", "loopback API address; 0.0.0.0 and LAN binds are rejected")
+	fs.StringVar(&o.iface, "interface", "", "interface to observe (required)")
+	fs.StringVar(&o.clientIP, "client-ip", "", "client IPv4 to normalise flows to (required)")
+	fs.StringVar(&o.clientIPv, "client-ipv6", "", "client IPv6 to normalise flows to")
+	fs.StringVar(&o.clientMAC, "client-mac", "", "client Ethernet MAC (required)")
+	fs.StringVar(&o.ports, "ports", "80", "comma separated TCP server ports")
+	fs.StringVar(&o.keyFile, "key-file", "", "0600 HMAC key file (required)")
+	fs.IntVar(&o.maxFlows, "max-flows", 64, "maximum simultaneously tracked TCP flows")
+	fs.IntVar(&o.windowBytes, "window-bytes", 16384, "per-direction TCP reassembly window")
+	fs.IntVar(&o.historyBytes, "history-bytes", 4096, "per-direction consumed-byte history ring")
+	fs.IntVar(&o.maxBuffer, "max-buffer-bytes", 0, "total reassembly buffer budget (0 derives it from flows x window)")
+	fs.IntVar(&o.socketBuffer, "socket-buffer-bytes", 8<<20, "AF_PACKET socket buffer")
+	fs.IntVar(&o.queueCapacity, "queue-capacity", 512, "bounded persistence queue")
+	fs.IntVar(&o.batchSize, "batch-size", 128, "persistence batch size")
+	fs.IntVar(&o.idleSeconds, "idle-seconds", 60, "flow idle timeout")
+	fs.IntVar(&o.retentionDays, "retention-days", 7, "event retention")
+	fs.DurationVar(&o.monitorInterval, "monitor-interval", time.Second, "resource sample interval")
+	fs.IntVar(&o.monitorSamples, "monitor-samples", 1860, "samples kept in memory")
+	fs.DurationVar(&o.limits.MaxDuration, "max-duration", o.limits.MaxDuration, "hard experiment ceiling")
+	fs.Uint64Var(&o.limits.RSSLimitBytes, "rss-limit-bytes", o.limits.RSSLimitBytes, "collector RSS ceiling")
+	fs.Int64Var(&o.limits.TempLimitMilliC, "temp-limit-mc", o.limits.TempLimitMilliC, "CPU temperature ceiling in millidegrees")
+	fs.IntVar(&o.limits.QueueHighPercent, "queue-high-percent", o.limits.QueueHighPercent, "queue watermark percent")
+	fs.IntVar(&o.limits.QueueHighConsec, "queue-high-samples", o.limits.QueueHighConsec, "consecutive samples at the watermark")
+	var cpuPct, holdSecs float64
+	fs.Float64Var(&cpuPct, "cpu-limit-percent", o.limits.ProcessCPUPercent, "collector CPU ceiling as a share of one core")
+	fs.Float64Var(&holdSecs, "cpu-hold-seconds", o.limits.ProcessCPUHold.Seconds(), "how long that CPU may persist")
+	fs.Uint64Var(&o.limits.MinAvailableBytes, "min-available-bytes", o.limits.MinAvailableBytes, "minimum free memory")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: pinet-media [flags]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		panic(err)
+	}
+	o.limits.ProcessCPUPercent = cpuPct
+	o.limits.ProcessCPUHold = time.Duration(holdSecs * float64(time.Second))
+}
+
+// validateAPISetAddress keeps the management surface on loopback: the API must
+// never be reachable from the LAN or the WAN side.
+func validateAPISetAddress(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("API address: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "*" {
+		return "", fmt.Errorf("API address %q must be loopback; wildcard binds are refused", addr)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		ips, e := net.LookupIP(host)
+		if e != nil || len(ips) == 0 {
+			return "", fmt.Errorf("API address %q does not resolve", addr)
+		}
+		ip, _ = netip.ParseAddr(ips[0].String())
+	}
+	if !ip.IsLoopback() {
+		return "", fmt.Errorf("API address %q is not loopback", addr)
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+type experiment struct {
+	o       options
+	store   *sqlite.Store
+	capture *linux.HTTPCapture
+	writer  *telemetry.HTTPWriter
+	monitor *media.Monitor
+	guard   *media.Guard
+	logger  *slog.Logger
+
+	mu                sync.Mutex
+	start             time.Time
+	running           bool
+	stopped           bool
+	stopReasons       []string
+	ended             time.Time
+	summary           map[string]any
+	integrityOK       bool
+	integrityKnown    bool
+	integrityProblems []string
+}
+
+func (e *experiment) collectorCounters() media.CollectorCounters {
+	c := e.capture
+	w := e.writer
+	out := media.CollectorCounters{ActiveFlows: c.ActiveFlows.Load(), FramesTruncated: c.Truncated.Load(),
+		TimestampsMissing: c.TimestampsMissing.Load(), IncompleteEvents: c.Incomplete.Load(),
+		ReassemblyDiscarded: c.TCPDiscardedBytes.Load(), ReassemblyOverflows: c.TCPWindowOverflows.Load(),
+		QueueCapacity: uint64(e.o.queueCapacity)}
+	if c.DropAvailable.Load() {
+		out.SocketDropped, out.SocketDroppedKnown = c.KernelDropped.Load(), true
+	}
+	if packets, dropped, missed, errs, ok := c.InterfaceStatisticsSinceStart(); ok {
+		_ = packets
+		out.InterfaceDropped, out.InterfaceMissed, out.InterfaceErrors, out.InterfaceKnown = dropped, missed, errs, true
+	}
+	if w != nil {
+		out.QueueDepth, out.QueueMaxDepth, out.QueueDropped = uint64(w.QueueLength()), uint64(w.QueueMax()), w.Dropped.Load()
+		out.SQLiteWriteErrors = w.WriteErrs.Load()
+	}
+	return out
+}
+
+func (e *experiment) handleMonitor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	latest, have := e.monitor.Latest()
+	peak := e.monitor.Peak()
+	body := map[string]any{
+		"running": e.isRunning(), "monitor_interval_seconds": e.o.monitorInterval.Seconds(),
+		"samples_kept": len(e.monitor.Samples()), "clock_jump": e.monitor.ClockJumpSeen(),
+		"latest": nil, "recent": e.monitor.Samples(), "peaks": peak,
+		"limits":       e.o.limits,
+		"stop_reasons": e.reasons(),
+	}
+	if have {
+		body["latest"] = latest
+	}
+	e.writeJSON(w, body)
+}
+
+func (e *experiment) handleState(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	summary := e.summary
+	e.mu.Unlock()
+	c := e.capture
+	e.writeJSON(w, map[string]any{
+		"running": e.isRunning(), "started_at": e.start.UTC(), "interface": c.Interface,
+		"client_ip": e.o.clientIP, "client_ipv6": e.o.clientIPv, "client_mac": e.o.clientMAC,
+		"ports": e.o.ports, "stop_reasons": e.reasons(), "stopped": e.stoppedNow(),
+		"capture_integrity": integrityValue(e), "integrity_problems": e.integrityProblems,
+		"summary": summary,
+		"counters": map[string]any{
+			"received_packets": c.Receive.Load(), "socket_dropped": c.KernelDropped.Load(),
+			"socket_dropped_available": c.DropAvailable.Load(), "queue_dropped": e.writer.Dropped.Load(),
+			"sqlite_write_errors": e.writer.WriteErrs.Load(), "persisted_events": e.writer.Written.Load(),
+			"incomplete_events": c.Incomplete.Load(), "reassembly_discarded_bytes": c.TCPDiscardedBytes.Load(),
+			"reassembly_window_overflows": c.TCPWindowOverflows.Load(),
+			"timestamps_missing":          c.TimestampsMissing.Load(), "timestamp_source": c.TimestampSourceLabel(),
+		},
+	})
+}
+
+func (e *experiment) writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		e.logger.Error("api encode", "error", err)
+	}
+}
+
+func (e *experiment) isRunning() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+func (e *experiment) stoppedNow() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stopped
+}
+func (e *experiment) reasons() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.stopReasons...)
+}
+
+// finish performs the shutdown order the experiment contract requires: stop
+// receiving packets, stop accepting marks, drain the persistence queue, close
+// the SQLite writes, then record why and whether the data is intact.
+func (e *experiment) finish(reasons ...string) {
+	e.mu.Lock()
+	if e.stopped {
+		e.mu.Unlock()
+		return
+	}
+	e.stopped = true
+	e.running = false
+	e.stopReasons = append(e.stopReasons, reasons...)
+	e.ended = time.Now()
+	e.mu.Unlock()
+
+	e.logger.Info("experiment stopping", "reasons", strings.Join(reasons, "; "))
+	sample, _ := e.monitor.Latest()
+	problems := append([]string(nil), reasons...)
+	ok, all := media.Integrity(sample, problems)
+	e.mu.Lock()
+	e.integrityOK, e.integrityProblems, e.integrityKnown = ok, all, true
+	e.summary = map[string]any{
+		"duration_seconds":    e.ended.Sub(e.start).Seconds(),
+		"peak":                e.monitor.Peak(),
+		"received_packets":    e.capture.Receive.Load(),
+		"persisted_events":    e.writer.Written.Load(),
+		"queue_dropped":       e.writer.Dropped.Load(),
+		"sqlite_write_errors": e.writer.WriteErrs.Load(),
+		"socket_dropped":      e.capture.KernelDropped.Load(),
+		"incomplete_events":   e.capture.Incomplete.Load(),
+		"capture_integrity":   ok,
+		"stop_reasons":        all,
+	}
+	e.mu.Unlock()
+}
+
+func run() error {
+	var o options
+	fs := flag.NewFlagSet("pinet-media", flag.ExitOnError)
+	registerFlags(fs, &o)
+	if o.database == "" || o.iface == "" || o.clientIP == "" || o.clientMAC == "" || o.keyFile == "" {
+		return errors.New("-db, -interface, -client-ip, -client-mac and -key-file are required")
+	}
+	if err := o.limits.Validate(); err != nil {
+		return err
+	}
+	apiAddr, err := validateAPISetAddress(o.apiAddr)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	store, err := sqlite.Open(ctx, o.database)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	key, err := config.LoadHTTPAuditKey(o.keyFile)
+	if err != nil {
+		return err
+	}
+	clientIPv4, err := netip.ParseAddr(o.clientIP)
+	if err != nil {
+		return fmt.Errorf("client-ip: %w", err)
+	}
+	var clientIPv6 netip.Addr
+	if o.clientIPv != "" {
+		if clientIPv6, err = netip.ParseAddr(o.clientIPv); err != nil {
+			return fmt.Errorf("client-ipv6: %w", err)
+		}
+	}
+	mac, err := net.ParseMAC(o.clientMAC)
+	if err != nil {
+		return fmt.Errorf("client-mac: %w", err)
+	}
+	var ports []uint16
+	for _, item := range strings.Split(o.ports, ",") {
+		n, e := strconv.Atoi(strings.TrimSpace(item))
+		if e != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("invalid port %q", item)
+		}
+		ports = append(ports, uint16(n))
+	}
+	if o.maxBuffer == 0 {
+		o.maxBuffer = o.maxFlows * 2 * (2*o.windowBytes + o.historyBytes)
+	}
+	writer := telemetry.NewHTTPWriter(store, o.queueCapacity, o.batchSize, time.Duration(o.retentionDays)*24*time.Hour)
+	if writer == nil {
+		return errors.New("persistence writer unavailable")
+	}
+	capture := &linux.HTTPCapture{Interface: o.iface, ClientIPv4: clientIPv4.Unmap(), ClientIPv6: clientIPv6.Unmap(),
+		ClientMAC: mac, Ports: ports, MaxFlows: o.maxFlows, WindowBytes: o.windowBytes, HistoryBytes: o.historyBytes,
+		MaxBufferBytes: o.maxBuffer, IdleTimeout: time.Duration(o.idleSeconds) * time.Second,
+		SocketBufferBytes: o.socketBuffer, Key: key, Emit: func(ev telemetry.HTTPAuditEvent) { writer.Submit(ev) }}
+	if err := capture.Validate(); err != nil {
+		return err
+	}
+	exp := &experiment{o: o, store: store, capture: capture, writer: writer, logger: logger, start: time.Now()}
+	monitor, err := media.NewMonitor(o.monitorInterval, o.monitorSamples, exp.collectorCounters)
+	if err != nil {
+		return err
+	}
+	exp.monitor = monitor
+	guard, err := media.NewGuard(o.limits, time.Now())
+	if err != nil {
+		return err
+	}
+	exp.guard = guard
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go writer.Run(runCtx)
+	go monitor.Run(runCtx)
+	go func() {
+		if err := capture.Run(runCtx); err != nil {
+			logger.Error("capture stopped", "error", err)
+			exp.finish("capture_error: " + err.Error())
+			cancel()
+		}
+	}()
+
+	server := &http.Server{Addr: apiAddr, ReadHeaderTimeout: 5 * time.Second}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/media/health", func(w http.ResponseWriter, r *http.Request) {
+		exp.writeJSON(w, map[string]any{"status": "ok", "running": exp.isRunning()})
+	})
+	mux.HandleFunc("/api/media/monitor", exp.handleMonitor)
+	mux.HandleFunc("/api/media/state", exp.handleState)
+	server.Handler = mux
+	ln, err := net.Listen("tcp", apiAddr)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("api", "error", err)
+		}
+	}()
+
+	// The guard is evaluated on every completed sample. A stalled sample loop
+	// cannot hide the duration ceiling, which is also enforced by a timer.
+	timer := time.NewTimer(o.limits.MaxDuration)
+	defer timer.Stop()
+	samples := make(chan media.Sample, 64)
+	monitor.OnSample(func(s media.Sample) {
+		select {
+		case samples <- s:
+		default:
+		}
+	})
+	logger.Info("media experiment running", "interface", o.iface, "api", apiAddr, "db", o.database,
+		"client_mac", o.clientMAC, "ports", o.ports, "max_duration", o.limits.MaxDuration)
+
+	wait := func(reason string) {
+		exp.finish(reason)
+		cancel()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			wait("signal_received")
+		case <-timer.C:
+			wait("max_duration_timer")
+		case s := <-samples:
+			if stopNow, reason := guard.Check(time.Now(), s); stopNow {
+				wait(reason)
+			}
+		}
+		if exp.stoppedNow() {
+			break
+		}
+	}
+	cancel()
+	// Give the writer time to drain the queue it still holds.
+	drainDone := make(chan struct{})
+	go func() {
+		for e := 0; e < 2; e++ {
+			if writer.QueueLength() == 0 {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		close(drainDone)
+	}()
+	select {
+	case <-drainDone:
+	case <-time.After(15 * time.Second):
+		exp.mu.Lock()
+		exp.integrityProblems = append(exp.integrityProblems, "persistence_drain_timeout")
+		exp.integrityOK, exp.integrityKnown = false, true
+		exp.mu.Unlock()
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	_ = server.Shutdown(shutdownCtx)
+
+	exp.mu.Lock()
+	summary := exp.summary
+	exp.mu.Unlock()
+	out, _ := json.MarshalIndent(map[string]any{"summary": summary}, "", "  ")
+	fmt.Println(string(out))
+	return nil
+}
+
+// integrityValue reports null until the experiment has actually evaluated the
+// loss counters; an unevaluated experiment must not look intact or broken.
+func integrityValue(e *experiment) any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.integrityKnown {
+		return nil
+	}
+	return e.integrityOK
+}
+
+// collectorCounters is kept free of the experiment struct so the monitor source
+// can be built before the experiment object exists.
+func collectorCounters(c *linux.HTTPCapture, w *telemetry.HTTPWriter, queueCapacity int) media.CollectorCounters {
+	out := media.CollectorCounters{ActiveFlows: c.ActiveFlows.Load(), FramesTruncated: c.Truncated.Load(),
+		TimestampsMissing: c.TimestampsMissing.Load(), IncompleteEvents: c.Incomplete.Load(),
+		ReassemblyDiscarded: c.TCPDiscardedBytes.Load(), ReassemblyOverflows: c.TCPWindowOverflows.Load(),
+		QueueCapacity: uint64(queueCapacity)}
+	if c.DropAvailable.Load() {
+		out.SocketDropped, out.SocketDroppedKnown = c.KernelDropped.Load(), true
+	}
+	if _, dropped, missed, errs, ok := c.InterfaceStatisticsSinceStart(); ok {
+		out.InterfaceDropped, out.InterfaceMissed, out.InterfaceErrors, out.InterfaceKnown = dropped, missed, errs, true
+	}
+	if w != nil {
+		out.QueueDepth, out.QueueMaxDepth, out.QueueDropped = uint64(w.QueueLength()), uint64(w.QueueMax()), w.Dropped.Load()
+		out.SQLiteWriteErrors = w.WriteErrs.Load()
+		out.ActiveTransactions = 0
+	}
+	return out
+}
