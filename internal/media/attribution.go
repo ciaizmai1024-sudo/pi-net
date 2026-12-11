@@ -307,6 +307,19 @@ type DomainTraffic struct {
 	Caveats           []string                  `json:"caveats,omitempty"`
 }
 
+// BoundIdentity returns the name that may be attached to the flow, the proof
+// kind, and whether the name was observed or inferred. Unbound evidence never
+// names traffic, so an unbound attribution yields the unknown bucket.
+func BoundIdentity(attr Attribution) (domain, proof string, observed, inferred, bound bool) {
+	for _, e := range attr.Evidence {
+		if !e.Bound {
+			continue
+		}
+		return e.Domain, e.Proof, e.Observed, e.Inferred, true
+	}
+	return UnknownDomain, ProofUnknown, false, false, false
+}
+
 // TrafficLedger keeps per-name totals. Unknown is a real bucket, not a zero.
 type TrafficLedger struct {
 	mu       sync.Mutex

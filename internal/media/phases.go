@@ -193,6 +193,13 @@ func (p *PhaseLog) Ranges(now time.Time) []PhaseRange {
 		if end.IsZero() {
 			end = now.UTC()
 		}
+		if end.Before(cp.Start) {
+			// A boundary can sit ahead of the clock used to close the table when
+			// marks and packet times come from slightly different clocks. The
+			// duration is clamped to zero and said so, never left negative.
+			cp.Caveats = appendUnique(cp.Caveats, "boundary is ahead of the clock used to close the table; duration clamped to zero")
+			end = cp.Start
+		}
 		cp.End = end
 		cp.Duration = end.Sub(cp.Start).Seconds()
 		out = append(out, cp)

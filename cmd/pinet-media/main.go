@@ -44,6 +44,8 @@ type options struct {
 	tlsAPI              string
 	correlationInterval time.Duration
 	markSnapWindow      time.Duration
+	reportDir           string
+	reportTransactions  int
 
 	maxFlows      int
 	windowBytes   int
@@ -86,6 +88,8 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.tlsAPI, "tls-api", "http://127.0.0.1:18081", "read-only TLS audit API for ClientHello names, loopback only (empty disables TLS evidence)")
 	fs.DurationVar(&o.correlationInterval, "correlation-interval", 5*time.Second, "how often DNS and TLS evidence is refreshed")
 	fs.DurationVar(&o.markSnapWindow, "mark-snap-window", 5*time.Second, "how far back a manual phase mark may snap to a real packet arrival")
+	fs.StringVar(&o.reportDir, "report-dir", "", "write the experiment report into this directory when the run ends (empty disables file output)")
+	fs.IntVar(&o.reportTransactions, "report-transactions", 20000, "transactions kept in memory for the HTTP analysis")
 	fs.IntVar(&o.maxFlows, "max-flows", 64, "maximum simultaneously tracked TCP flows")
 	fs.IntVar(&o.windowBytes, "window-bytes", 16384, "per-direction TCP reassembly window")
 	fs.IntVar(&o.historyBytes, "history-bytes", 4096, "per-direction consumed-byte history ring")
@@ -142,18 +146,19 @@ func validateAPISetAddress(addr string) (string, error) {
 }
 
 type experiment struct {
-	attributor *media.Attributor
-	ledger     *media.TrafficLedger
-	correlator *media.Correlator
-	phases     *media.PhaseLog
-	accounting *media.PhaseAccounting
-	o          options
-	store      *sqlite.Store
-	capture    *linux.HTTPCapture
-	writer     *telemetry.HTTPWriter
-	monitor    *media.Monitor
-	guard      *media.Guard
-	logger     *slog.Logger
+	attributor   *media.Attributor
+	ledger       *media.TrafficLedger
+	correlator   *media.Correlator
+	phases       *media.PhaseLog
+	accounting   *media.PhaseAccounting
+	transactions *media.TransactionRing
+	o            options
+	store        *sqlite.Store
+	capture      *linux.HTTPCapture
+	writer       *telemetry.HTTPWriter
+	monitor      *media.Monitor
+	guard        *media.Guard
+	logger       *slog.Logger
 
 	mu                sync.Mutex
 	start             time.Time
@@ -209,6 +214,27 @@ func recordTransaction(a *media.Attributor, l *media.TrafficLedger, acc *media.P
 	return attribution
 }
 
+// transactionRecord keeps the report-relevant fields of one transaction: no URL,
+// no header text beyond cache-relevant values, no payload.
+func transactionRecord(phases *media.PhaseLog, attribution media.Attribution, ev telemetry.HTTPAuditEvent) media.TransactionRecord {
+	domain, proof, _, _, _ := media.BoundIdentity(attribution)
+	rec := media.TransactionRecord{At: ev.Timestamp, Phase: phases.PhaseOf(ev.Timestamp), Domain: domain, Proof: proof,
+		SharedIP: attribution.SharedIP, TargetHMAC: ev.TargetHMAC, ETagHMAC: ev.ETagHMAC, Method: ev.Method,
+		PathClass: ev.PathClass, HasRange: ev.Range != "", Range: ev.Range, ContentRange: ev.ContentRange,
+		ContentType: ev.ContentType, CacheControl: ev.CacheControl, Paired: ev.RequestResponseStatus == "paired",
+		FlowID: ev.FlowID, ServerIP: ev.DestinationIP}
+	if ev.Status != nil {
+		rec.Status = *ev.Status
+	}
+	if ev.DeclaredContentLength != nil {
+		rec.DeclaredLength, rec.DeclaredKnown = *ev.DeclaredContentLength, true
+	}
+	if ev.BytesObserved != nil {
+		rec.ObservedBytes, rec.PayloadKnown = *ev.BytesObserved, true
+	}
+	return rec
+}
+
 func (e *experiment) handleDomains(w http.ResponseWriter, r *http.Request) {
 	e.writeJSON(w, map[string]any{"generated_at": time.Now().UTC(), "domains": e.ledger.Domains(),
 		"attribution": e.attributor.Snapshot(), "sources": e.correlator.Snapshot(),
@@ -232,6 +258,94 @@ func (e *experiment) handleAttribution(w http.ResponseWriter, r *http.Request) {
 // handlePhases returns the phase timeline and the per-phase byte table. Each
 // byte layer is reported separately so a reader can see which totals include
 // headers and retransmissions and which are delivered protocol payload.
+// handleReport returns the assembled report as JSON, and POST writes the report
+// files so an operator can regenerate them after the run without re-reading raw
+// packets.
+// buildReport assembles the whole experiment result from live state: timeline,
+// per-phase byte layers, HTTP analysis, resource record and the five loss layers.
+func (e *experiment) buildReport() media.Report {
+	e.mu.Lock()
+	ended, integrityOK, integrityKnown := e.ended, e.integrityOK, e.integrityKnown
+	problems := append([]string(nil), e.integrityProblems...)
+	e.mu.Unlock()
+	if ended.IsZero() {
+		ended = time.Now()
+	}
+	c, w := e.capture, e.writer
+	counters := e.collectorCounters()
+	loss := media.LossLayers{AFPacketSocketDropped: counters.SocketDropped, AFPacketKnown: counters.SocketDroppedKnown,
+		InterfaceDropped: counters.InterfaceDropped, InterfaceMissed: counters.InterfaceMissed,
+		InterfaceErrors: counters.InterfaceErrors, InterfaceKnown: counters.InterfaceKnown,
+		TCPRetransmissions: c.Retransmissions.Load(), TCPDuplicateSegments: c.DupRetransmissions.Load(),
+		TCPWindowOverflows: counters.ReassemblyOverflows, TCPDiscardedBytes: counters.ReassemblyDiscarded,
+		TCPTrailingAcks: c.TrailingAcks.Load(), QueueDropped: counters.QueueDropped, QueuePeak: int(counters.QueueMaxDepth),
+		QueueCapacity: e.o.queueCapacity, SQLiteWriteErrors: counters.SQLiteWriteErrors, SQLitePruneErrors: w.PruneErrs.Load(),
+		FramesTruncated: counters.FramesTruncated, TimestampsMissing: counters.TimestampsMissing,
+		TimestampSource: c.TimestampSourceLabel()}
+	if packets, _, _, _, ok := c.InterfaceStatisticsSinceStart(); ok {
+		loss.InterfacePackets = packets
+	}
+	records := e.transactions.Records()
+	ranges := e.phases.Ranges(ended)
+	phaseTotals := e.accounting.Snapshot()
+	domains := media.Analyze(records)
+	paired, incomplete := 0, 0
+	for _, rec := range records {
+		if rec.Paired {
+			paired++
+		} else {
+			incomplete++
+		}
+	}
+	var integrity *bool
+	if integrityKnown {
+		value := integrityOK
+		integrity = &value
+	}
+	samples := e.monitor.Samples()
+	minMem, minMemKnown := media.MinAvailable(samples)
+	latest, _ := e.monitor.Latest()
+	report := media.Report{GeneratedAt: time.Now().UTC(), Experiment: media.ExperimentMeta{
+		StartedAt: e.start, EndedAt: ended, Interface: e.o.iface, ClientIP: e.o.clientIP, ClientIPv6: e.o.clientIPv,
+		ClientMAC: e.o.clientMAC, Ports: e.o.ports, DatabasePath: e.o.database, APIAddress: e.o.apiAddr,
+		Samples: len(samples)},
+		Integrity: integrity, IntegrityWhy: problems, StopReasons: e.reasons(), Loss: loss,
+		Resource: media.ResourceRecord{Samples: len(samples), MonitorIntervalSeconds: e.o.monitorInterval.Seconds(),
+			ClockJump: e.monitor.ClockJumpSeen(), Peak: e.monitor.Peak(), Latest: latest,
+			MinMemAvailableBytes: minMem, MinMemKnown: minMemKnown},
+		Limits: e.o.limits, Timeline: e.phases.Snapshot(), PhaseRanges: ranges, Phases: phaseTotals,
+		Domains: domains, PhaseDomains: e.accounting.DomainsAcrossPhases(),
+		Candidates: media.MergeCandidates(domains, media.SilentPhaseCandidates(ranges, phaseTotals)),
+		Notes:      media.StandardNotes()}
+	report.Transactions.Held = len(records)
+	report.Transactions.Dropped = e.transactions.Dropped()
+	report.Transactions.Paired, report.Transactions.Incomplete = paired, incomplete
+	return report
+}
+
+func (e *experiment) handleReport(w http.ResponseWriter, r *http.Request) {
+	report := e.buildReport()
+	if r.Method == http.MethodGet {
+		e.writeJSON(w, report)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	dir := e.o.reportDir
+	if dir == "" {
+		http.Error(w, "-report-dir is not configured, no files were written", http.StatusServiceUnavailable)
+		return
+	}
+	path, files, err := media.WriteReport(dir, report, e.monitor.Samples())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	e.writeJSON(w, map[string]any{"directory": path, "files": files, "generated_at": report.GeneratedAt})
+}
+
 func (e *experiment) handlePhases(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		e.writeJSON(w, map[string]any{"generated_at": time.Now().UTC(), "ranges": e.phases.Ranges(time.Now()),
@@ -274,10 +388,18 @@ func (e *experiment) markPhase(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		boundary, kernel = at.UTC(), true
-	} else if snapped, ok := e.accounting.LastPacketBefore(markAt, e.o.markSnapWindow); ok {
-		boundary = snapped
 	} else {
-		kernel = false
+		window := e.o.markSnapWindow
+		if window <= 0 {
+			window = 5 * time.Second
+		}
+		if snapped, ok := e.accounting.LastPacketBefore(markAt, window); ok {
+			boundary = snapped
+		} else {
+			// Nothing was observed nearby, so this boundary is the operator's
+			// wall clock and must not claim packet precision.
+			kernel = false
+		}
 	}
 	err := e.phases.Mark(phase, boundary, markAt, kernel, media.SourceManual)
 	status := http.StatusOK
@@ -406,6 +528,19 @@ func (e *experiment) finish(reasons ...string) {
 		"phase_timeline":      e.phases.Snapshot(),
 	}
 	e.mu.Unlock()
+
+	if e.o.reportDir != "" {
+		report := e.buildReport()
+		path, files, err := media.WriteReport(e.o.reportDir, report, e.monitor.Samples())
+		if err != nil {
+			e.logger.Error("experiment report write failed", "error", err)
+			return
+		}
+		e.logger.Info("experiment report written", "directory", path, "files", len(files))
+		e.mu.Lock()
+		e.summary["report_directory"] = path
+		e.mu.Unlock()
+	}
 }
 
 func run() error {
@@ -469,6 +604,7 @@ func run() error {
 	phases := media.NewPhaseLog()
 	phases.AutoBaseline(time.Now())
 	accounting := media.NewPhaseAccounting(phases)
+	transactions := media.NewTransactionRing(o.reportTransactions)
 	writer := telemetry.NewHTTPWriter(store, o.queueCapacity, o.batchSize, time.Duration(o.retentionDays)*24*time.Hour)
 	if writer == nil {
 		return errors.New("persistence writer unavailable")
@@ -484,14 +620,16 @@ func run() error {
 			// cleartext HTTP, so it is recorded at observation time and the
 			// transaction is attributed before it reaches the queue.
 			attributor.AddHTTPHost(ev.ClientIP, ev.DestinationIP, ev.Host, ev.Timestamp)
-			recordTransaction(attributor, ledger, accounting, ev)
+			attribution := recordTransaction(attributor, ledger, accounting, ev)
+			transactions.Add(transactionRecord(phases, attribution, ev))
 			writer.Submit(ev)
 		}}
 	if err := capture.Validate(); err != nil {
 		return err
 	}
 	exp := &experiment{o: o, store: store, capture: capture, writer: writer, logger: logger, start: time.Now(),
-		attributor: attributor, ledger: ledger, correlator: correlator, phases: phases, accounting: accounting}
+		attributor: attributor, ledger: ledger, correlator: correlator, phases: phases, accounting: accounting,
+		transactions: transactions}
 	monitor, err := media.NewMonitor(o.monitorInterval, o.monitorSamples, exp.collectorCounters)
 	if err != nil {
 		return err
@@ -527,6 +665,7 @@ func run() error {
 	mux.HandleFunc("/api/media/attribution", exp.handleAttribution)
 	mux.HandleFunc("/api/media/phases", exp.handlePhases)
 	mux.HandleFunc("/api/media/mark", exp.handleMark)
+	mux.HandleFunc("/api/media/report", exp.handleReport)
 	mux.HandleFunc("/api/media/monitor", exp.handleMonitor)
 	mux.HandleFunc("/api/media/state", exp.handleState)
 	server.Handler = mux
