@@ -158,7 +158,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,

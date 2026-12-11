@@ -46,12 +46,19 @@ func (s *Store) InsertTLSBatch(ctx context.Context, events []telemetry.TLSFlowEv
 type TLSQuery struct {
 	Since, Until                            time.Time
 	ClientIP, ClientMAC, DestinationIP, SNI string
+	ALPN, ParseStatus                       string
+	DestinationPort                         int
+	ECH                                     *bool
 	Limit, Offset                           int
 }
 
 func (s *Store) TLSFlows(ctx context.Context, q TLSQuery) ([]telemetry.TLSFlowEvent, error) {
+	rows, _, err := s.TLSFlowsPage(ctx, q)
+	return rows, err
+}
+func (s *Store) TLSFlowsPage(ctx context.Context, q TLSQuery) ([]telemetry.TLSFlowEvent, int, error) {
 	if q.Limit < 1 || q.Limit > 500 || q.Offset < 0 {
-		return nil, fmt.Errorf("invalid pagination")
+		return nil, 0, fmt.Errorf("invalid pagination")
 	}
 	where := " WHERE 1=1"
 	args := []any{}
@@ -69,10 +76,30 @@ func (s *Store) TLSFlows(ctx context.Context, q TLSQuery) ([]telemetry.TLSFlowEv
 		where += " AND observed_at <= ?"
 		args = append(args, q.Until.UnixNano())
 	}
+	if q.DestinationPort != 0 {
+		where += " AND json_extract(payload, '$.destination_port') = ?"
+		args = append(args, q.DestinationPort)
+	}
+	if q.ParseStatus != "" {
+		where += " AND json_extract(payload, '$.parse_status') = ?"
+		args = append(args, q.ParseStatus)
+	}
+	if q.ALPN != "" {
+		where += " AND EXISTS (SELECT 1 FROM json_each(tls_events.payload, '$.alpn_offered') WHERE value = ?)"
+		args = append(args, q.ALPN)
+	}
+	if q.ECH != nil {
+		where += " AND json_extract(payload, '$.ech_present') = ?"
+		args = append(args, *q.ECH)
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tls_events`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
 	args = append(args, q.Limit, q.Offset)
 	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM tls_events`+where+` ORDER BY observed_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []telemetry.TLSFlowEvent{}
@@ -80,12 +107,12 @@ func (s *Store) TLSFlows(ctx context.Context, q TLSQuery) ([]telemetry.TLSFlowEv
 		var raw string
 		var e telemetry.TLSFlowEvent
 		if err = rows.Scan(&raw); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if err = json.Unmarshal([]byte(raw), &e); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
