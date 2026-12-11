@@ -7,9 +7,12 @@ import (
 	"time"
 )
 
+// AnswerIP is one address a resolver handed back. TTL is carried so a later
+// correlation can honour the window the server actually served instead of
+// inventing one.
 type AnswerIP struct {
-	IP  string
-	TTL uint32
+	IP  string `json:"ip"`
+	TTL uint32 `json:"ttl"`
 }
 
 type Query struct {
@@ -25,7 +28,10 @@ type Query struct {
 	ResponseCode      *string    `json:"response_code,omitempty"`
 	AnswerCount       *int       `json:"answer_count,omitempty"`
 	LatencyMS         *float64   `json:"latency_ms,omitempty"`
-	ResolvedIPs       []AnswerIP `json:"-"`
+	// ResolvedIPs is published so an analysis process can attribute a later flow
+	// to a name inside the TTL window. It is part of the loopback-only DNS
+	// inventory, not a public endpoint.
+	ResolvedIPs []AnswerIP `json:"resolved_ips,omitempty"`
 }
 
 type Provider interface {

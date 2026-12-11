@@ -40,6 +40,10 @@ type options struct {
 	ports     string
 	keyFile   string
 
+	dnsAPI              string
+	tlsAPI              string
+	correlationInterval time.Duration
+
 	maxFlows      int
 	windowBytes   int
 	historyBytes  int
@@ -77,6 +81,9 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.clientMAC, "client-mac", "", "client Ethernet MAC (required)")
 	fs.StringVar(&o.ports, "ports", "80", "comma separated TCP server ports")
 	fs.StringVar(&o.keyFile, "key-file", "", "0600 HMAC key file (required)")
+	fs.StringVar(&o.dnsAPI, "dns-api", "http://127.0.0.1:18080", "read-only gateway DNS inventory API, loopback only (empty disables DNS evidence)")
+	fs.StringVar(&o.tlsAPI, "tls-api", "http://127.0.0.1:18081", "read-only TLS audit API for ClientHello names, loopback only (empty disables TLS evidence)")
+	fs.DurationVar(&o.correlationInterval, "correlation-interval", 5*time.Second, "how often DNS and TLS evidence is refreshed")
 	fs.IntVar(&o.maxFlows, "max-flows", 64, "maximum simultaneously tracked TCP flows")
 	fs.IntVar(&o.windowBytes, "window-bytes", 16384, "per-direction TCP reassembly window")
 	fs.IntVar(&o.historyBytes, "history-bytes", 4096, "per-direction consumed-byte history ring")
@@ -133,13 +140,16 @@ func validateAPISetAddress(addr string) (string, error) {
 }
 
 type experiment struct {
-	o       options
-	store   *sqlite.Store
-	capture *linux.HTTPCapture
-	writer  *telemetry.HTTPWriter
-	monitor *media.Monitor
-	guard   *media.Guard
-	logger  *slog.Logger
+	attributor *media.Attributor
+	ledger     *media.TrafficLedger
+	correlator *media.Correlator
+	o          options
+	store      *sqlite.Store
+	capture    *linux.HTTPCapture
+	writer     *telemetry.HTTPWriter
+	monitor    *media.Monitor
+	guard      *media.Guard
+	logger     *slog.Logger
 
 	mu                sync.Mutex
 	start             time.Time
@@ -172,6 +182,42 @@ func (e *experiment) collectorCounters() media.CollectorCounters {
 		out.SQLiteWriteErrors = w.WriteErrs.Load()
 	}
 	return out
+}
+
+// recordTransaction feeds the per-name ledger from one HTTP transaction. Only
+// the byte layers this layer actually measures are filled: response payload is
+// observed TCP payload, and IP-layer totals come from phase accounting instead.
+func recordTransaction(a *media.Attributor, l *media.TrafficLedger, ev telemetry.HTTPAuditEvent) {
+	attribution := a.Attribute(ev.ClientIP, ev.DestinationIP, ev.Timestamp)
+	status := ""
+	if ev.Status != nil {
+		status = fmt.Sprint(*ev.Status)
+	}
+	var payload uint64
+	if ev.BytesObserved != nil {
+		payload = *ev.BytesObserved
+	}
+	l.Add(attribution, 0, 0, 0, payload, 0, 0, true, status, ev.Completion == "complete")
+}
+
+func (e *experiment) handleDomains(w http.ResponseWriter, r *http.Request) {
+	e.writeJSON(w, map[string]any{"generated_at": time.Now().UTC(), "domains": e.ledger.Domains(),
+		"attribution": e.attributor.Snapshot(), "sources": e.correlator.Snapshot(),
+		"byte_layer_notes": []string{
+			"download_tcp_payload_bytes is observed TCP payload of responses, not a file size",
+			"IP-layer upload and download totals are measured at phase level, not per HTTP transaction",
+			"unique and retransmitted payload totals come from TCP flow accounting, not from HTTP events",
+			"domain names come from the strongest available evidence: HTTP Host, then ClientHello SNI, then a DNS answer inside its TTL",
+		}})
+}
+
+func (e *experiment) handleAttribution(w http.ResponseWriter, r *http.Request) {
+	serverIP := r.URL.Query().Get("server_ip")
+	if serverIP == "" {
+		http.Error(w, "server_ip query parameter required", http.StatusBadRequest)
+		return
+	}
+	e.writeJSON(w, e.attributor.Attribute(r.URL.Query().Get("client_ip"), serverIP, time.Now().UTC()))
 }
 
 func (e *experiment) handleMonitor(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +374,12 @@ func run() error {
 	if o.maxBuffer == 0 {
 		o.maxBuffer = o.maxFlows * 2 * (2*o.windowBytes + o.historyBytes)
 	}
+	attributor := media.NewAttributor()
+	ledger := media.NewTrafficLedger()
+	correlator, err := media.NewCorrelator(o.dnsAPI, o.tlsAPI)
+	if err != nil {
+		return err
+	}
 	writer := telemetry.NewHTTPWriter(store, o.queueCapacity, o.batchSize, time.Duration(o.retentionDays)*24*time.Hour)
 	if writer == nil {
 		return errors.New("persistence writer unavailable")
@@ -335,11 +387,19 @@ func run() error {
 	capture := &linux.HTTPCapture{Interface: o.iface, ClientIPv4: clientIPv4.Unmap(), ClientIPv6: clientIPv6.Unmap(),
 		ClientMAC: mac, Ports: ports, MaxFlows: o.maxFlows, WindowBytes: o.windowBytes, HistoryBytes: o.historyBytes,
 		MaxBufferBytes: o.maxBuffer, IdleTimeout: time.Duration(o.idleSeconds) * time.Second,
-		SocketBufferBytes: o.socketBuffer, Key: key, Emit: func(ev telemetry.HTTPAuditEvent) { writer.Submit(ev) }}
+		SocketBufferBytes: o.socketBuffer, Key: key, Emit: func(ev telemetry.HTTPAuditEvent) {
+			// A Host header is the strongest application-layer name available in
+			// cleartext HTTP, so it is recorded at observation time and the
+			// transaction is attributed before it reaches the queue.
+			attributor.AddHTTPHost(ev.ClientIP, ev.DestinationIP, ev.Host, ev.Timestamp)
+			recordTransaction(attributor, ledger, ev)
+			writer.Submit(ev)
+		}}
 	if err := capture.Validate(); err != nil {
 		return err
 	}
-	exp := &experiment{o: o, store: store, capture: capture, writer: writer, logger: logger, start: time.Now()}
+	exp := &experiment{o: o, store: store, capture: capture, writer: writer, logger: logger, start: time.Now(),
+		attributor: attributor, ledger: ledger, correlator: correlator}
 	monitor, err := media.NewMonitor(o.monitorInterval, o.monitorSamples, exp.collectorCounters)
 	if err != nil {
 		return err
@@ -355,6 +415,9 @@ func run() error {
 	defer cancel()
 	go writer.Run(runCtx)
 	go monitor.Run(runCtx)
+	if correlator.Enabled() {
+		go correlator.Run(runCtx, o.correlationInterval, attributor)
+	}
 	go func() {
 		if err := capture.Run(runCtx); err != nil {
 			logger.Error("capture stopped", "error", err)
@@ -368,6 +431,8 @@ func run() error {
 	mux.HandleFunc("/api/media/health", func(w http.ResponseWriter, r *http.Request) {
 		exp.writeJSON(w, map[string]any{"status": "ok", "running": exp.isRunning()})
 	})
+	mux.HandleFunc("/api/media/domains", exp.handleDomains)
+	mux.HandleFunc("/api/media/attribution", exp.handleAttribution)
 	mux.HandleFunc("/api/media/monitor", exp.handleMonitor)
 	mux.HandleFunc("/api/media/state", exp.handleState)
 	server.Handler = mux
