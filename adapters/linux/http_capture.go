@@ -32,6 +32,7 @@ type HTTPCapture struct {
 	HistoryBytes       int
 	MaxBufferBytes     int
 	IdleTimeout        time.Duration
+	SocketBufferBytes  int
 	Key                []byte
 	Emit               func(telemetry.HTTPAuditEvent)
 	Receive            atomic.Uint64
@@ -39,11 +40,20 @@ type HTTPCapture struct {
 	NonHTTP            atomic.Uint64
 	Errors             atomic.Uint64
 	DirectionUncertain atomic.Uint64
+	TrailingAcks       atomic.Uint64
 	Emitted            atomic.Uint64
 	FlowLimitRejected  atomic.Uint64
 	ParsedRequests     atomic.Uint64
 	ParsedResponses    atomic.Uint64
 	Incomplete         atomic.Uint64
+	StreamResets       atomic.Uint64
+	StreamTimeouts     atomic.Uint64
+	Retransmissions    atomic.Uint64
+	DupRetransmissions atomic.Uint64
+	Unverifiable       atomic.Uint64
+	OverlapConflicts   atomic.Uint64
+	OutOfOrder         atomic.Uint64
+	Aggregated         atomic.Uint64
 	KernelDropped      atomic.Uint64
 	ActiveFlows        atomic.Uint64
 	BufferedBytes      atomic.Uint64
@@ -70,6 +80,9 @@ func (c *HTTPCapture) Validate() error {
 	}
 	if c.MaxFlows < 1 || c.MaxFlows > 2048 || c.WindowBytes < 1 || c.WindowBytes > 65535 || c.HistoryBytes < 0 || c.MaxBufferBytes < 0 || c.IdleTimeout <= 0 {
 		return errors.New("HTTP capture bounds are invalid")
+	}
+	if c.SocketBufferBytes < 0 || c.SocketBufferBytes > 64<<20 {
+		return errors.New("HTTP capture socket buffer must be 0-64 MiB")
 	}
 	if len(c.Key) < 32 {
 		return errors.New("HTTP capture requires a local HMAC key of at least 32 bytes")
@@ -132,6 +145,15 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 		return fmt.Errorf("open HTTP packet socket: %w", err)
 	}
 	defer unix.Close(fd)
+	if c.SocketBufferBytes > 0 {
+		// SO_RCVBUF is capped by net.core.rmem_max; SO_RCVBUFFORCE needs
+		// CAP_NET_ADMIN and is what actually honours the configured budget.
+		if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, c.SocketBufferBytes); err != nil {
+			if err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, c.SocketBufferBytes); err != nil {
+				return fmt.Errorf("set HTTP packet socket buffer: %w", err)
+			}
+		}
+	}
 	if err = unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ALL), Ifindex: iface.Index}); err != nil {
 		return err
 	}
@@ -169,6 +191,16 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			closeFlow(k)
 		}
 		readDrops()
+		st := manager.Stats()
+		c.Retransmissions.Store(st.Retransmissions)
+		c.DupRetransmissions.Store(st.DuplicateRetransmissions)
+		c.Unverifiable.Store(st.UnverifiableRetransmissions)
+		c.OverlapConflicts.Store(st.OverlapConflicts)
+		c.OutOfOrder.Store(st.OutOfOrderSegments)
+		c.Aggregated.Store(st.AggregatedSegments)
+		resets, timeouts, _ := manager.DropStats()
+		c.StreamResets.Store(resets)
+		c.StreamTimeouts.Store(timeouts)
 		c.ActiveFlows.Store(uint64(manager.Len()))
 		c.BufferedBytes.Store(uint64(manager.BufferedBytes()))
 		sampled = now
@@ -260,9 +292,13 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			return
 		}
 		if err != nil {
-			if errors.Is(err, telemetry.ErrTCPHandshake) {
+			switch {
+			case errors.Is(err, telemetry.ErrTCPTrailingAck):
+				c.TrailingAcks.Add(1)
+				return
+			case errors.Is(err, telemetry.ErrTCPHandshake):
 				c.DirectionUncertain.Add(1)
-			} else {
+			default:
 				c.Errors.Add(1)
 			}
 			if !closed {

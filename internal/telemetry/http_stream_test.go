@@ -42,7 +42,7 @@ func TestHTTPStreamKeepAliveHeadRangeChunked(t *testing.T) {
 func TestReassembledStreamHTTPTransaction(t *testing.T) {
 	var events []HTTPTransaction
 	stream, _ := NewHTTPStream(bytes.Repeat([]byte{'k'}, 32), 4, func(e HTTPTransaction) { events = append(events, e) })
-	mgr, _ := NewTCPDuplexManager(1, 1024, 4096, time.Second)
+	mgr, _ := NewTCPDuplexManager(1, 1024, 0, 4096, time.Second)
 	key := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 5555, DestinationPort: 80, Interface: "test0"}
 	now := time.Now()
 	cb := func(up bool, b []byte) error { return stream.Feed(up, b) }

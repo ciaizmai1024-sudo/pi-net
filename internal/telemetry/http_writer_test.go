@@ -35,7 +35,7 @@ func eventFixture() HTTPAuditEvent {
 
 func TestHTTPWriterOverflowDrainAndFailureCounting(t *testing.T) {
 	sink := &httpBatchSink{fail: 1}
-	w := NewHTTPWriter(sink, 2, time.Hour)
+	w := NewHTTPWriter(sink, 2, 128, time.Hour)
 	if w == nil {
 		t.Fatal("writer unavailable")
 	}
@@ -67,11 +67,11 @@ func TestHTTPWriterOverflowDrainAndFailureCounting(t *testing.T) {
 	if p50 == nil || p95 == nil || p99 == nil {
 		t.Fatal("latency unavailable after writes")
 	}
-	w2 := NewHTTPWriter(&httpBatchSink{}, 1, time.Hour)
+	w2 := NewHTTPWriter(&httpBatchSink{}, 1, 128, time.Hour)
 	if p, _, _ := w2.Latency(); p != nil {
 		t.Fatal("latency reported without writes")
 	}
-	if NewHTTPWriter(nil, 1, time.Hour) != nil || NewHTTPWriter(sink, 0, time.Hour) != nil {
+	if NewHTTPWriter(nil, 1, 128, time.Hour) != nil || NewHTTPWriter(sink, 0, 128, time.Hour) != nil {
 		t.Fatal("invalid writer bounds accepted")
 	}
 }

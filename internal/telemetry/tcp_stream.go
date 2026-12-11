@@ -42,6 +42,7 @@ type TCPStats struct {
 	UnverifiableRetransmissions uint64
 	OverlapConflicts            uint64
 	OutOfOrderSegments          uint64
+	AggregatedSegments          uint64
 }
 
 // NewTCPStream creates one direction. window is the reassembly buffer and
@@ -78,6 +79,33 @@ func (s *TCPStream) Add(seq uint32, payload []byte, fin bool, consume func([]byt
 	}
 	if len(payload) == 0 && !fin {
 		return false, nil
+	}
+	// AggregatedSegments counts observations that arrived as one oversized
+	// offload-aggregated segment and were fed through in window-sized pieces; it is
+	// not evidence of network reordering.
+	//
+	// A single observation may carry a large offload-aggregated segment
+	// (GRO/GSO/TSO at an AF_PACKET tap). Feed it through in window-sized
+	// contiguous pieces instead of failing: this is one logical stream.
+	if len(payload) > len(s.data) {
+		chunk := len(s.data) / 2
+		if chunk < 1 {
+			return false, ErrTCPWindow
+		}
+		s.stats.AggregatedSegments++
+		complete := false
+		for len(payload) > 0 {
+			n := min(chunk, len(payload))
+			last := n == len(payload)
+			var err error
+			complete, err = s.Add(seq, payload[:n], fin && last, consume)
+			if err != nil {
+				return true, err
+			}
+			seq += uint32(n)
+			payload = payload[n:]
+		}
+		return complete, nil
 	}
 	finSeq := seq + uint32(len(payload))
 	if fin && s.finSet && s.finSeq != finSeq {

@@ -171,3 +171,16 @@ func FuzzTCPStream(f *testing.F) {
 		s.Clear()
 	})
 }
+func TestTCPStreamLargeAggregatedSegmentIsChunked(t *testing.T) {
+	s, _ := NewTCPStream(1000, 4096, 1024)
+	var got int
+	cb := func(b []byte) error { got += len(b); return nil }
+	payload := bytes.Repeat([]byte("x"), 70000)
+	closed, err := s.Add(1000, payload, true, cb)
+	if err != nil || !closed || got != len(payload) {
+		t.Fatalf("got %d closed %v err %v", got, closed, err)
+	}
+	if s.Stats().AggregatedSegments != 1 || s.Stats().OutOfOrderSegments != 0 {
+		t.Fatalf("%+v", s.Stats())
+	}
+}

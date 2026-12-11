@@ -20,6 +20,7 @@ type HTTPWriter struct {
 	store     HTTPBatchStore
 	queue     chan HTTPAuditEvent
 	retention time.Duration
+	batchSize int
 	Dropped   atomic.Uint64
 	Written   atomic.Uint64
 	WriteErrs atomic.Uint64
@@ -30,11 +31,12 @@ type HTTPWriter struct {
 	latencies []float64
 }
 
-func NewHTTPWriter(store HTTPBatchStore, capacity int, retention time.Duration) *HTTPWriter {
-	if store == nil || capacity < 1 || retention <= 0 {
+// batchSize bounds the in-memory batch before it is handed to SQLite.
+func NewHTTPWriter(store HTTPBatchStore, capacity, batchSize int, retention time.Duration) *HTTPWriter {
+	if store == nil || capacity < 1 || batchSize < 1 || batchSize > 512 || retention <= 0 {
 		return nil
 	}
-	return &HTTPWriter{store: store, queue: make(chan HTTPAuditEvent, capacity), retention: retention}
+	return &HTTPWriter{store: store, queue: make(chan HTTPAuditEvent, capacity), retention: retention, batchSize: batchSize}
 }
 func (w *HTTPWriter) Submit(e HTTPAuditEvent) bool {
 	select {
@@ -84,7 +86,7 @@ func (w *HTTPWriter) Run(ctx context.Context) {
 	defer t.Stop()
 	prune := time.NewTicker(time.Hour)
 	defer prune.Stop()
-	batch := make([]HTTPAuditEvent, 0, 128)
+	batch := make([]HTTPAuditEvent, 0, w.batchSize)
 	flush := func() {
 		if len(batch) == 0 {
 			return

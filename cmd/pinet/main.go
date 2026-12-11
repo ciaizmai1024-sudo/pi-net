@@ -230,12 +230,12 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if e != nil || len(clientMAC) != 6 {
 			return fmt.Errorf("HTTP capture client MAC: %v", e)
 		}
-		writer := telemetry.NewHTTPWriter(store, 1024, time.Duration(cfg.HTTPRetentionDays)*24*time.Hour)
+		writer := telemetry.NewHTTPWriter(store, cfg.HTTPCaptureQueueCapacity, cfg.HTTPCaptureBatchSize, time.Duration(cfg.HTTPRetentionDays)*24*time.Hour)
 		if writer == nil {
 			return fmt.Errorf("HTTP audit persistence unavailable")
 		}
 		httpWriter = writer
-		capture := &linux.HTTPCapture{Interface: cfg.HTTPCaptureInterface, ClientIPv4: clientIPv4, ClientIPv6: clientIPv6, ClientMAC: clientMAC, Ports: ports, MaxFlows: cfg.HTTPCaptureMaxFlows, WindowBytes: cfg.HTTPCaptureWindowBytes, HistoryBytes: cfg.HTTPCaptureHistoryBytes, MaxBufferBytes: cfg.HTTPCaptureMaxBufferBytes, IdleTimeout: time.Duration(cfg.HTTPCaptureIdleSeconds) * time.Second, Key: key, Emit: func(event telemetry.HTTPAuditEvent) {
+		capture := &linux.HTTPCapture{Interface: cfg.HTTPCaptureInterface, ClientIPv4: clientIPv4, ClientIPv6: clientIPv6, ClientMAC: clientMAC, Ports: ports, MaxFlows: cfg.HTTPCaptureMaxFlows, WindowBytes: cfg.HTTPCaptureWindowBytes, HistoryBytes: cfg.HTTPCaptureHistoryBytes, MaxBufferBytes: cfg.HTTPCaptureMaxBufferBytes, IdleTimeout: time.Duration(cfg.HTTPCaptureIdleSeconds) * time.Second, SocketBufferBytes: cfg.HTTPCaptureSocketBuffer, Key: key, Emit: func(event telemetry.HTTPAuditEvent) {
 			httpWriter.Submit(event)
 		}}
 		if err = capture.Validate(); err != nil {
@@ -248,6 +248,15 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		stats := map[string]any{"capture_configured": httpCapture != nil, "collector_running": nil, "capture_interface": nil, "active_flows": nil, "packet_dropped": nil, "packet_dropped_available": false, "received_packets": nil, "rejected_frames": nil, "non_http_packets": nil, "direction_uncertain": nil, "capture_errors": nil, "flow_limit_rejections": nil, "tcp_buffered_bytes": nil, "queue_depth": nil, "queue_max_depth": nil, "queue_dropped": nil, "sqlite_write_errors": nil, "sqlite_write_batches": nil, "sqlite_write_latency_ms": nil, "total_http_transactions": nil, "parsed_requests": nil, "parsed_responses": nil, "unmatched_responses": nil, "incomplete_transactions": nil, "tcp_retransmissions": nil, "tcp_duplicate_retransmissions": nil, "tcp_unverifiable_retransmissions": nil, "tcp_overlap_conflicts": nil, "key_configured": httpKey != nil}
 		if httpCapture != nil {
 			stats["capture_interface"] = httpCapture.Interface
+			stats["capture_client_ip"] = cfg.HTTPCaptureClientIP
+			stats["capture_client_ipv6"] = cfg.HTTPCaptureClientIPv6
+			stats["capture_client_mac"] = cfg.HTTPCaptureClientMAC
+			stats["capture_ports"] = cfg.HTTPCapturePorts
+			stats["queue_capacity"] = cfg.HTTPCaptureQueueCapacity
+			stats["batch_size"] = cfg.HTTPCaptureBatchSize
+			stats["max_flows"] = cfg.HTTPCaptureMaxFlows
+			stats["socket_buffer_bytes"] = cfg.HTTPCaptureSocketBuffer
+			stats["retention_days"] = cfg.HTTPRetentionDays
 			stats["collector_running"] = httpCapture.Running.Load()
 			if started := httpCapture.StartedUnixNano.Load(); started != 0 {
 				stats["capture_started_at"] = time.Unix(0, started).UTC()
@@ -260,10 +269,19 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			stats["rejected_frames"] = httpCapture.Rejected.Load()
 			stats["non_http_packets"] = httpCapture.NonHTTP.Load()
 			stats["direction_uncertain"] = httpCapture.DirectionUncertain.Load()
+			stats["trailing_acks_untracked"] = httpCapture.TrailingAcks.Load()
 			stats["capture_errors"] = httpCapture.Errors.Load()
 			stats["flow_limit_rejections"] = httpCapture.FlowLimitRejected.Load()
 			stats["total_http_transactions"] = httpCapture.Emitted.Load()
 			stats["active_flows"] = httpCapture.ActiveFlows.Load()
+			stats["tcp_retransmissions"] = httpCapture.Retransmissions.Load()
+			stats["tcp_duplicate_retransmissions"] = httpCapture.DupRetransmissions.Load()
+			stats["tcp_unverifiable_retransmissions"] = httpCapture.Unverifiable.Load()
+			stats["tcp_overlap_conflicts"] = httpCapture.OverlapConflicts.Load()
+			stats["tcp_out_of_order_segments"] = httpCapture.OutOfOrder.Load()
+			stats["tcp_aggregated_segments"] = httpCapture.Aggregated.Load()
+			stats["tcp_stream_resets"] = httpCapture.StreamResets.Load()
+			stats["tcp_stream_timeouts"] = httpCapture.StreamTimeouts.Load()
 			stats["parsed_requests"] = httpCapture.ParsedRequests.Load()
 			stats["parsed_responses"] = httpCapture.ParsedResponses.Load()
 			stats["incomplete_transactions"] = httpCapture.Incomplete.Load()

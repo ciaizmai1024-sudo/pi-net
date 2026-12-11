@@ -1,0 +1,54 @@
+PASS_KEY_PERMISSIONS
+MIDSTREAM_ROWS []
+MIDSTREAM direction_uncertain 3 trailing_acks 5 parsed_requests 0 persisted 0 non_http 0
+PASS_MIDSTREAM_DIRECTION_UNCERTAIN
+PASS single_get_one_event
+PASS single_get_paired
+PASS single_get_status_200
+PASS single_get_declared_length
+PASS single_get_bytes_observed
+PASS target_hmac_stable
+PASS head_no_body
+PASS keepalive_100_requests
+PASS keepalive_single_flow
+PASS keepalive_unique_hmacs
+PASS concurrent_20
+PASS concurrent_flows
+PASS cdn_two_requests
+PASS cdn_range_206
+PASS cdn_method_get
+PASS cdn_audio_mime
+PASS cdn_content_range
+PASS cdn_declared_length
+PASS cdn_bytes_observed_at_least_declared
+PASS cdn_cache_control
+PASS cdn_age
+PASS cdn_etag_hmac_only
+PASS cdn_same_connection
+PASS conditional_304
+PASS chunked_complete
+PASS segmented_complete
+PASS truncated_incomplete
+PASS rst_request_recorded
+TOTAL_PERSISTED 129
+HTTP_AUDIT_VERIFY_PASS v4
+PASS ipv6_three_requests
+PASS ipv6_all_paired
+PASS ipv6_same_flow
+PASS post_204
+PASS no_query_secret_v6
+TOTAL_PERSISTED 4
+HTTP_AUDIT_VERIFY_PASS v6
+NETEM[lossdup] profile='loss 5% duplicate 5%' rows=17 {'tcp_retransmissions': 6, 'tcp_duplicate_retransmissions': 2, 'tcp_unverifiable_retransmissions': 4, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 7, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
+PASS_NETEM_lossdup
+NETEM[reorder] profile='delay 5ms 10ms loss 3% duplicate 3% reorder 20%' rows=8 {'tcp_retransmissions': 0, 'tcp_duplicate_retransmissions': 0, 'tcp_unverifiable_retransmissions': 0, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 2, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
+PASS_NETEM_reorder
+FLOW_LIMIT flow_limit_rejections 18 errors None active_flows 0
+PASS_FLOW_LIMIT
+TINY_QUEUE dropped 15 depth 0 max 1 written 111
+PASS_QUEUE_OVERFLOW_COUNTED
+KILL_DB integrity ok rows 126
+PASS_SIGKILL_SQLITE_RECOVERY
+FULL_FS health 200 sqlite_write_errors 94 collector_running True queue_dropped 0
+PASS_SQLITE_FAILURE_ISOLATED
+HTTP_AUDIT_ISOLATED_E2E_DONE

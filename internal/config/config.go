@@ -37,6 +37,9 @@ type Config struct {
 	HTTPCaptureHistoryBytes   int
 	HTTPCaptureMaxBufferBytes int
 	HTTPCaptureIdleSeconds    int
+	HTTPCaptureQueueCapacity  int
+	HTTPCaptureBatchSize      int
+	HTTPCaptureSocketBuffer   int
 	HTTPAuditKeyFile          string
 	HTTPRetentionDays         int
 	ManagementDNSOrigin       string
@@ -85,6 +88,9 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.IntVar(&c.HTTPCaptureHistoryBytes, "http-capture-history-bytes", 1024, "per-direction consumed history ring in bytes (0-65535)")
 	fs.IntVar(&c.HTTPCaptureMaxBufferBytes, "http-capture-max-buffer-bytes", 8<<20, "aggregate TCP buffer budget in bytes")
 	fs.IntVar(&c.HTTPCaptureIdleSeconds, "http-capture-idle-seconds", 30, "HTTP flow idle timeout seconds (1-3600)")
+	fs.IntVar(&c.HTTPCaptureSocketBuffer, "http-capture-socket-buffer-bytes", 4<<20, "AF_PACKET receive buffer bytes for HTTP capture (0-67108864; 0 keeps the kernel default)")
+	fs.IntVar(&c.HTTPCaptureBatchSize, "http-capture-batch-size", 128, "HTTP audit persistence batch size (1-512)")
+	fs.IntVar(&c.HTTPCaptureQueueCapacity, "http-capture-queue-capacity", 1024, "bounded HTTP audit persistence queue capacity (1-8192)")
 	fs.StringVar(&c.HTTPAuditKeyFile, "http-audit-key-file", "", "private 0600 HMAC key file for HTTP fingerprints; required when HTTP capture is enabled")
 	fs.IntVar(&c.HTTPRetentionDays, "http-retention-days", 7, "HTTP metadata retention days (1-365)")
 	fs.StringVar(&c.ManagementDNSOrigin, "management-dns-origin", "", "read-only DNS instance loopback origin, e.g. http://127.0.0.1:18080")
@@ -230,7 +236,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 				ok = false
 			}
 		}
-		if !validInterfaceName(c.HTTPCaptureInterface) || err != nil || len(mac) != 6 || (v4 == nil && v6 == nil) || (v4 != nil && v4.To4() == nil && c.HTTPCaptureClientIP != "") || (v6 != nil && v6.To4() != nil && c.HTTPCaptureClientIPv6 != "") || !ok || c.HTTPCaptureMaxFlows < 1 || c.HTTPCaptureMaxFlows > 2048 || c.HTTPCaptureWindowBytes < 1 || c.HTTPCaptureWindowBytes > 65535 || c.HTTPCaptureHistoryBytes < 0 || c.HTTPCaptureHistoryBytes > 65535 || c.HTTPCaptureMaxBufferBytes < 0 || c.HTTPCaptureIdleSeconds < 1 || c.HTTPCaptureIdleSeconds > 3600 || c.HTTPAuditKeyFile == "" {
+		if !validInterfaceName(c.HTTPCaptureInterface) || err != nil || len(mac) != 6 || (v4 == nil && v6 == nil) || (v4 != nil && v4.To4() == nil && c.HTTPCaptureClientIP != "") || (v6 != nil && v6.To4() != nil && c.HTTPCaptureClientIPv6 != "") || !ok || c.HTTPCaptureMaxFlows < 1 || c.HTTPCaptureMaxFlows > 2048 || c.HTTPCaptureWindowBytes < 1 || c.HTTPCaptureWindowBytes > 65535 || c.HTTPCaptureHistoryBytes < 0 || c.HTTPCaptureHistoryBytes > 65535 || c.HTTPCaptureMaxBufferBytes < 0 || c.HTTPCaptureIdleSeconds < 1 || c.HTTPCaptureIdleSeconds > 3600 || c.HTTPCaptureQueueCapacity < 1 || c.HTTPCaptureQueueCapacity > 8192 || c.HTTPCaptureBatchSize < 1 || c.HTTPCaptureBatchSize > 512 || c.HTTPCaptureSocketBuffer < 0 || c.HTTPCaptureSocketBuffer > 64<<20 || c.HTTPAuditKeyFile == "" {
 			return Config{}, errors.New("HTTP capture requires a valid interface, client MAC, one explicit IPv4 or IPv6 client, 1-8 ports, bounded buffer settings and an HMAC key file")
 		}
 	} else if c.HTTPCaptureClientIP != "" || c.HTTPCaptureClientIPv6 != "" || c.HTTPCaptureClientMAC != "" || c.HTTPAuditKeyFile != "" {

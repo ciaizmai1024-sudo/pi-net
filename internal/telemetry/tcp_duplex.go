@@ -8,6 +8,11 @@ import (
 var ErrTCPFlowLimit = errors.New("TCP flow limit reached")
 var ErrTCPHandshake = errors.New("TCP handshake not observed or inconsistent")
 
+// ErrTCPTrailingAck is an ACK/empty segment for a flow that is already closed
+// or was never tracked. It carries no stream data, so it is not evidence of a
+// direction-uncertain connection.
+var ErrTCPTrailingAck = errors.New("TCP trailing segment for untracked flow")
+
 type duplexFlow struct {
 	client, server       *TCPStream
 	clientISN, serverISN uint32
@@ -50,6 +55,7 @@ func (m *TCPDuplexManager) remove(k TCPFlowKey) {
 			m.stats.UnverifiableRetransmissions += st.UnverifiableRetransmissions
 			m.stats.OverlapConflicts += st.OverlapConflicts
 			m.stats.OutOfOrderSegments += st.OutOfOrderSegments
+			m.stats.AggregatedSegments += st.AggregatedSegments
 			s.Clear()
 		}
 		delete(m.flows, k)
@@ -71,6 +77,7 @@ func (m *TCPDuplexManager) Stats() TCPStats {
 			out.UnverifiableRetransmissions += st.UnverifiableRetransmissions
 			out.OverlapConflicts += st.OverlapConflicts
 			out.OutOfOrderSegments += st.OutOfOrderSegments
+			out.AggregatedSegments += st.AggregatedSegments
 		}
 	}
 	return out
@@ -91,6 +98,9 @@ func (m *TCPDuplexManager) Observe(k TCPFlowKey, fromClient bool, seq uint32, sy
 	}
 	f := m.flows[k]
 	if f == nil {
+		if !syn && !rst && len(payload) == 0 {
+			return true, ErrTCPTrailingAck
+		}
 		if !fromClient || !syn || rst {
 			return false, ErrTCPHandshake
 		}
