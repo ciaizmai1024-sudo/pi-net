@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -20,11 +21,12 @@ import (
 )
 
 type key struct {
-	remote                 netip.Addr
+	client, remote         netip.Addr
 	clientPort, remotePort uint16
 	proto                  uint8
 }
 type flow struct {
+	ClientIP        string    `json:"client_ip"`
 	RemoteIP        string    `json:"remote_ip"`
 	ClientPort      uint16    `json:"client_port"`
 	RemotePort      uint16    `json:"remote_port"`
@@ -50,15 +52,17 @@ func run() error {
 	ipStr := fs.String("client-ip", "", "single client IP (required)")
 	macStr := fs.String("client-mac", "", "client Ethernet MAC (required)")
 	duration := fs.Duration("duration", time.Minute, "capture duration (1s to 30m)")
-	limit := fs.Int("max-flows", 4096, "maximum distinct observed tuples (1-16384)")
+	limit := fs.Int("max-flows", 2048, "maximum distinct observed tuples (1-2048)")
+	includeIPv6 := fs.Bool("include-ipv6", false, "discover IPv6 unicast addresses from client Ethernet MAC")
+	interactive := fs.Bool("interactive-stages", false, "read phase markers from stdin; experimental, no safety monitor")
 	if e := fs.Parse(os.Args[1:]); e != nil {
 		return e
 	}
-	if fs.NArg() != 0 || *ifaceName == "" || *duration < time.Second || *duration > 30*time.Minute || *limit < 1 || *limit > 16384 {
+	if fs.NArg() != 0 || *ifaceName == "" || *duration < time.Second || *duration > 30*time.Minute || *limit < 1 || *limit > 2048 {
 		return fmt.Errorf("explicit interface/client and bounded duration/flow limit required")
 	}
 	ip, e := netip.ParseAddr(*ipStr)
-	if e != nil || !ip.IsValid() {
+	if e != nil || !ip.IsValid() || (*includeIPv6 && !ip.Is4()) {
 		return fmt.Errorf("invalid client IP")
 	}
 	ip = ip.Unmap()
@@ -88,7 +92,44 @@ func run() error {
 	buf := make([]byte, 65536)
 	flows := map[key]*flow{}
 	var packets, rejected, overflow uint64
+	var ps phases
+	var marks <-chan string
+	if *interactive {
+		ch := make(chan string, 16)
+		marks = ch
+		go func() {
+			defer close(ch)
+			s := bufio.NewScanner(os.Stdin)
+			s.Buffer(make([]byte, 128), 1024)
+			for s.Scan() {
+				select {
+				case ch <- s.Text():
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+loop:
 	for time.Now().Before(end) && ctx.Err() == nil {
+		select {
+		case name, ok := <-marks:
+			if !ok {
+				marks = nil
+				break
+			}
+			now := time.Now()
+			err := ps.mark(name, now)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "phase rejected: %s\n", err)
+			} else {
+				fmt.Fprintf(os.Stderr, "phase %s confirmed %s\n", name, now.UTC().Format(time.RFC3339Nano))
+			}
+			if ps.finished {
+				break loop
+			}
+		default:
+		}
 		n, addr, err := unix.Recvfrom(fd, buf, 0)
 		if err != nil {
 			if err == unix.EINTR || err == unix.EAGAIN || err == unix.EWOULDBLOCK {
@@ -100,12 +141,19 @@ func run() error {
 			continue
 		}
 		packets++
-		p, ok := linux.ParseTrafficPacket(buf[:n], ip, mac)
+		var p linux.TrafficPacket
+		var ok bool
+		if *includeIPv6 {
+			p, ok = linux.ParseTrafficWithIPv6MAC(buf[:n], ip, mac)
+		} else {
+			p, ok = linux.ParseTrafficPacket(buf[:n], ip, mac)
+		}
 		if !ok {
 			rejected++
 			continue
 		}
-		k := key{p.RemoteIP, p.ClientPort, p.RemotePort, p.Protocol}
+		ps.observe(p.Upload, p.IPBytes)
+		k := key{p.ClientIP, p.RemoteIP, p.ClientPort, p.RemotePort, p.Protocol}
 		v := flows[k]
 		now := time.Now().UTC()
 		if v == nil {
@@ -113,7 +161,7 @@ func run() error {
 				overflow++
 				continue
 			}
-			v = &flow{RemoteIP: p.RemoteIP.String(), ClientPort: p.ClientPort, RemotePort: p.RemotePort, Protocol: p.Protocol, First: now}
+			v = &flow{ClientIP: p.ClientIP.String(), RemoteIP: p.RemoteIP.String(), ClientPort: p.ClientPort, RemotePort: p.RemotePort, Protocol: p.Protocol, First: now}
 			flows[k] = v
 		}
 		v.Last = now
@@ -139,6 +187,7 @@ func run() error {
 			}
 		}
 	}
+	ps.close(time.Now())
 	var drops any = nil
 	if s, err := unix.GetsockoptTpacketStats(fd, unix.SOL_PACKET, unix.PACKET_STATISTICS); err == nil {
 		drops = s.Drops
@@ -154,12 +203,15 @@ func run() error {
 		list = append(list, v)
 	}
 	sort.Slice(list, func(i, j int) bool {
+		if list[i].ClientIP != list[j].ClientIP {
+			return list[i].ClientIP < list[j].ClientIP
+		}
 		if list[i].RemoteIP != list[j].RemoteIP {
 			return list[i].RemoteIP < list[j].RemoteIP
 		}
 		return list[i].ClientPort < list[j].ClientPort
 	})
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"client_ip": ip.String(), "client_mac": mac.String(), "interface": *ifaceName, "start": start.UTC(), "end": time.Now().UTC(), "packets_received": packets, "rejected_or_unmatched": rejected, "flow_limit_dropped_packets": overflow, "kernel_drops": drops, "byte_semantics": "observed IP-layer bytes; retransmissions included, offloads can affect packet counts; not application bytes", "domain_correlation": "unavailable", "connection_lifetime": "unavailable; tuples can be reused", "flows": list})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"client_ip": ip.String(), "client_mac": mac.String(), "interface": *ifaceName, "start": start.UTC(), "end": time.Now().UTC(), "packets_received": packets, "rejected_or_unmatched": rejected, "flow_limit_dropped_packets": overflow, "kernel_drops": drops, "byte_semantics": "observed IP-layer bytes; retransmissions included, offloads can affect packet counts; not application bytes", "domain_correlation": "unavailable", "connection_lifetime": "unavailable; tuples can be reused", "phase_time_semantics": "observer processing time, not kernel packet arrival; queued packets can cross a phase boundary", "phases": ps.items, "phase_finished": ps.finished, "phase_clock_discontinuity": ps.clockDiscontinuity, "flows": list})
 }
 func main() {
 	if err := run(); err != nil {
