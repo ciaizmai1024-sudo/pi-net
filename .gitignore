@@ -5,3 +5,8 @@
 *.db-*
 .env
 __pycache__/
+/pinet
+/pinet-media
+/pinet-media-mark
+/pinet-traffic-observe
+/pinet-music-mark
