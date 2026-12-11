@@ -244,6 +244,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		httpCapture = capture
 		logger.Info("HTTP audit capture configured", "interface", cfg.HTTPCaptureInterface, "ports", cfg.HTTPCapturePorts, "retention_days", cfg.HTTPRetentionDays)
 	}
+	var persistedCache sqlite.HTTPStatusCounts
+	var persistedCacheAt time.Time
+	var persistedErr error
 	httpStats := func() map[string]any {
 		stats := map[string]any{"capture_configured": httpCapture != nil, "collector_running": nil, "capture_interface": nil, "active_flows": nil, "packet_dropped": nil, "packet_dropped_available": false, "received_packets": nil, "rejected_frames": nil, "non_http_packets": nil, "direction_uncertain": nil, "capture_errors": nil, "flow_limit_rejections": nil, "tcp_buffered_bytes": nil, "queue_depth": nil, "queue_max_depth": nil, "queue_dropped": nil, "sqlite_write_errors": nil, "sqlite_write_batches": nil, "sqlite_write_latency_ms": nil, "total_http_transactions": nil, "parsed_requests": nil, "parsed_responses": nil, "unmatched_responses": nil, "incomplete_transactions": nil, "tcp_retransmissions": nil, "tcp_duplicate_retransmissions": nil, "tcp_unverifiable_retransmissions": nil, "tcp_overlap_conflicts": nil, "key_configured": httpKey != nil}
 		if httpCapture != nil {
@@ -306,11 +309,29 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}
 		}
 		if store != nil {
-			if counts, err := store.HTTPStatusCounts(context.Background(), time.Now().Add(-24*time.Hour), time.Now()); err == nil {
-				stats["persisted_total"] = counts.Total
-				stats["persisted_paired"] = counts.Paired
-				stats["persisted_request_only"] = counts.RequestOnly
-				stats["persisted_incomplete"] = counts.Incomplete
+			// The persisted totals come from a SQLite aggregate query. Under
+			// heavy write load that query can be slow, and a slow statistics
+			// endpoint must not become the reason monitoring stops working:
+			// the query is bounded and the last good values are served stale.
+			queryCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			counts, err := store.HTTPStatusCounts(queryCtx, time.Now().Add(-24*time.Hour), time.Now())
+			cancel()
+			if err == nil {
+				persistedCache, persistedCacheAt, persistedErr = counts, time.Now(), nil
+			} else {
+				persistedErr = err
+			}
+			if !persistedCacheAt.IsZero() {
+				stats["persisted_total"] = persistedCache.Total
+				stats["persisted_paired"] = persistedCache.Paired
+				stats["persisted_request_only"] = persistedCache.RequestOnly
+				stats["persisted_incomplete"] = persistedCache.Incomplete
+			}
+			stats["persisted_counts_current"] = persistedErr == nil && !persistedCacheAt.IsZero()
+			if persistedErr != nil && !persistedCacheAt.IsZero() {
+				stats["persisted_counts_stale"] = true
+				stats["persisted_counts_age_seconds"] = time.Since(persistedCacheAt).Round(time.Second).Seconds()
+				stats["persisted_counts_error"] = "status aggregate query failed or exceeded 300ms"
 			}
 		}
 		return stats

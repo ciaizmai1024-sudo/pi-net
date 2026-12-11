@@ -39,13 +39,13 @@ PASS post_204
 PASS no_query_secret_v6
 TOTAL_PERSISTED 4
 HTTP_AUDIT_VERIFY_PASS v6
-NETEM[lossdup] profile='loss 5% duplicate 5%' rows=17 {'tcp_retransmissions': 6, 'tcp_duplicate_retransmissions': 2, 'tcp_unverifiable_retransmissions': 4, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 7, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
+NETEM[lossdup] profile='loss 5% duplicate 5%' rows=20 {'tcp_retransmissions': 5, 'tcp_duplicate_retransmissions': 1, 'tcp_unverifiable_retransmissions': 4, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 2, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
 PASS_NETEM_lossdup
-NETEM[reorder] profile='delay 5ms 10ms loss 3% duplicate 3% reorder 20%' rows=8 {'tcp_retransmissions': 0, 'tcp_duplicate_retransmissions': 0, 'tcp_unverifiable_retransmissions': 0, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 2, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
+NETEM[reorder] profile='delay 5ms 10ms loss 3% duplicate 3% reorder 40%' rows=11 {'tcp_retransmissions': 4, 'tcp_duplicate_retransmissions': 0, 'tcp_unverifiable_retransmissions': 4, 'tcp_overlap_conflicts': 0, 'tcp_out_of_order_segments': 4, 'errors': 0, 'flow_limit_rejections': 0, 'packet_dropped': 0}
 PASS_NETEM_reorder
-FLOW_LIMIT flow_limit_rejections 18 errors None active_flows 0
+FLOW_LIMIT flow_limit_rejections 19 errors None active_flows 2
 PASS_FLOW_LIMIT
-TINY_QUEUE dropped 15 depth 0 max 1 written 111
+TINY_QUEUE dropped 14 depth 0 max 1 written 112
 PASS_QUEUE_OVERFLOW_COUNTED
 KILL_DB integrity ok rows 126
 PASS_SIGKILL_SQLITE_RECOVERY

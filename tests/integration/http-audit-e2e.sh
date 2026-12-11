@@ -106,7 +106,8 @@ run_netem() {
     return 0
   fi
   before=$(python3 -c 'import json,urllib.request;print(json.dumps(json.load(urllib.request.urlopen("http://127.0.0.1:18090/api/http/stats", timeout=10))))')
-  HTTP_TEST_HOST="netem-$label.test" ip netns exec "$n" timeout 120 python3 "$S/http-audit-app.py" client 10.77.0.1 18088 netem >"$d/netem-$label-client.log" 2>&1 || true
+  [ "$label" = reorder ] && HTTP_TEST_BODY_BYTES=16384
+  HTTP_TEST_HOST="netem-$label.test" HTTP_TEST_BODY_BYTES="${HTTP_TEST_BODY_BYTES:-8192}" ip netns exec "$n" timeout 120 python3 "$S/http-audit-app.py" client 10.77.0.1 18088 netem >"$d/netem-$label-client.log" 2>&1 || true
   sleep 2
   BEFORE="$before" python3 - "$label" "$profile" <<'PYQ'
 import json, os, sys, urllib.request
@@ -142,7 +143,7 @@ PYQ
   echo "PASS_NETEM_$label"
 }
 run_netem "loss 5% duplicate 5%" lossdup
-run_netem "delay 5ms 10ms loss 3% duplicate 3% reorder 20%" reorder
+run_netem "delay 5ms 10ms loss 3% duplicate 3% reorder 40%" reorder
 
 kill "$pinet" 2>/dev/null
 wait "$pinet" 2>/dev/null || true

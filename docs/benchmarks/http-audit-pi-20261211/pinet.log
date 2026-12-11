@@ -1,0 +1,6 @@
+{"time":"2026-12-11T22:30:04.509945546+08:00","level":"INFO","msg":"SQLite settings store initialized"}
+{"time":"2026-12-11T22:30:04.510545125+08:00","level":"INFO","msg":"HTTP audit capture configured","interface":"hg0","ports":"18087","retention_days":7}
+{"time":"2026-12-11T22:30:04.512713861+08:00","level":"INFO","msg":"development API listening","address":"127.0.0.1:18097"}
+{"time":"2026-12-11T22:45:22.456753171+08:00","level":"INFO","msg":"shutting down"}
+{"time":"2026-12-11T22:45:22.700526936+08:00","level":"INFO","msg":"HTTP capture counters","received":367422,"rejected":45,"non_http":17,"direction_uncertain":6,"errors":2,"emitted":69307,"kernel_dropped":164,"flow_limit_rejections":0}
+{"time":"2026-12-11T22:45:26.168386391+08:00","level":"INFO","msg":"HTTP persistence counters","written":69292,"write_errors":0,"queue_dropped":15}

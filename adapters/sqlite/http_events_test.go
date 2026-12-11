@@ -46,3 +46,31 @@ func TestHTTPEventsFiltersAndAtomicValidation(t *testing.T) {
 		t.Fatalf("%d %v", total, err)
 	}
 }
+
+func TestHTTPStatusCountsHonoursExpiredContext(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Now().UTC().Truncate(time.Second)
+	status := 200
+	events := make([]telemetry.HTTPAuditEvent, 0, 5)
+	for i := 0; i < 5; i++ {
+		events = append(events, telemetry.HTTPAuditEvent{ID: strings.Repeat(string(rune('a'+i)), 32), Timestamp: at, ClientIP: "192.0.2.10", DestinationIP: "192.0.2.20", ClientMAC: "02:00:00:00:00:01", SourcePort: uint16(12345 + i), DestinationPort: 80, Interface: "test0", Method: "GET", Host: "media.example", TargetHMAC: strings.Repeat("b", 64), PathClass: "unknown", Status: &status, Completion: "complete", RequestResponseStatus: "paired"})
+	}
+	if err = s.InsertHTTPBatch(ctx, events, at.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	expired, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	time.Sleep(5 * time.Millisecond)
+	if _, err = s.HTTPStatusCounts(expired, at.Add(-time.Hour), at.Add(time.Hour)); err == nil {
+		t.Fatal("expired context must not be accepted")
+	}
+	got, err := s.HTTPStatusCounts(ctx, at.Add(-time.Hour), at.Add(time.Hour))
+	if err != nil || got.Total != 5 || got.Paired != 5 {
+		t.Fatalf("counts after an expired query must still work: %+v %v", got, err)
+	}
+}

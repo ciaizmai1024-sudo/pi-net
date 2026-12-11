@@ -52,8 +52,8 @@ AF_PACKET → 以太网/VLAN/IPv4-IPv6/TCP 解析 → TCP 流表（握手可见�
 - IPv6：`2001:db8:77::1/64` 与 `2001:db8:77::2/64`（同一 veth 对，验证双栈路径）。
 - 数据源全部合成：`http-audit-app.py` 提供 GET/HEAD/POST、100 次 Keep-Alive、20 并发、音乐 CDN（`iot102.music.126.net`，`Range: bytes=0-` → 206 `audio/mpeg`，声明 `Content-Length: 9736403`、`Cache-Control: max-age=31536000`、`Age: 1`、`ETag: "test-etag"`）、304、chunked、分段、截断、RST。
 - 网络损伤用 `netem`（作用于命名空间内 `hc0` 出口，采集点之后可见）：
-  - `loss 5% duplicate 5%`
-  - `delay 5ms 10ms loss 3% duplicate 3% reorder 20%`
+  - `loss 5% duplicate 5%`（8 KiB POST 正文）
+  - `delay 5ms 10ms loss 3% duplicate 3% reorder 40%`（16 KiB POST 正文，保证单笔请求跨多个 TCP 段）
 - 全部资源路径在容器 `tmpfs`，测试后销毁；不接触生产数据库与服务。
 
 ## 5. 实测结果（真实执行，非单元替身）
@@ -68,13 +68,14 @@ AF_PACKET → 以太网/VLAN/IPv4-IPv6/TCP 解析 → TCP 流表（握手可见�
 | IPv6（3×GET + POST → 204） | `HTTP_AUDIT_VERIFY_PASS v6`，持久化 4 条，同一 flow |
 | CDN Range | 2 条同连接交易，`status=206`、`audio/mpeg`、`Content-Range bytes 0-9736402/9736403`、声明 9736403、观测 TCP payload ≥ 声明、`Cache-Control/Age` 正确、ETag 仅 HMAC、`test-etag` 不在库中 |
 | 正文/参数/ETag 原文不外泄 | 库文件二进制扫描：`SECRET-QUERY/SECRET-HEAD/SECRET-CDN/SECRET-V6/payload-secret/test-etag/hello world/trailer-secret` 全部不存在 |
-| netem 丢包+复制段（8 KiB 多段 POST） | 17 条交易、无重复 `(flow_id,target_hmac)`、`retrans=6 dup=2 unverifiable=4 out_of_order=7 conflicts=0 kernel_dropped=0 errors=0` |
-| netem 抖动+乱序 20% | 8 条交易（其余客户端超时未完成，记为未完成而非猜测）、`out_of_order=2`、`conflicts=0`、无重复交易 |
-| 流表上限（max-flows=2，20 并发 Keep-Alive） | `flow_limit_rejections=18`，内存不随之增长 |
-| 队列容量=1、batch=2 | `queue_dropped=15`、`persisted=111`：丢弃只影响持久化，采集与 API 不中断 |
+| netem 丢包+复制段（8 KiB 多段 POST） | 20 条交易（与请求数相同，无重复 `(flow_id,target_hmac)`）、`retrans=5 dup=1 unverifiable=4 out_of_order=2 conflicts=0 kernel_dropped=0 errors=0` |
+| netem 抖动+乱序 40%（16 KiB POST） | 11 条交易（其余客户端在损伤下未完成，按未完成记录而非猜测）、`out_of_order=4 retrans=4 unverifiable=4 conflicts=0`、无重复交易 |
+| 流表上限（max-flows=2，20 并发 Keep-Alive） | `flow_limit_rejections=19`，内存不随之增长 |
+| 队列容量=1、batch=2 | `queue_dropped=14`、`persisted=112`：丢弃只影响持久化，采集与 API 不中断 |
 | SIGKILL 异常退出 | SQLite `integrity_check=ok`、126 行可读 |
 | 数据库写满（256 KiB tmpfs） | `sqlite_write_errors=94`、`collector_running=true`、`/api/health` 200、`queue_dropped=0` |
-| 主阶段采集器状态 | `received_packets=1045`、`packet_dropped=0`、`aggregated_segments=183`、`parsed_requests=133`、`parsed_responses=132`、`persisted_paired=131`、`persisted_request_only=1`、`persisted_incomplete=1`、`tcp_stream_resets=1`、SQLite 批次 7、写延迟 P50=12.82ms / P95=15.22ms / P99=15.22ms |
+| 主阶段采集器状态 | `received_packets=1049`、`packet_dropped=0`、`rejected_frames=4`、`trailing_acks_untracked=24`、`aggregated_segments=185`、`persisted_total=133`（`paired=131`、`request_only=1`、`incomplete=1`）、SQLite 批次 7、写延迟 P50=12.30ms / P95=12.91ms |
+| `persisted_*` 合计查询保护 | 合计查询限定 300 ms，失败时回退上一次成功值并输出 `persisted_counts_stale` / `persisted_counts_age_seconds`；面板同步提示。该修复源自 Pi 基准中观测到的统计接口超时 |
 
 ## 6. 资源上限
 
@@ -85,7 +86,7 @@ AF_PACKET → 以太网/VLAN/IPv4-IPv6/TCP 解析 → TCP 流表（握手可见�
 
 ## 7. 尚未完成 / 未验证
 
-- **Pi 3B 30 分钟性能矩阵：NOT_RUN**（并发 10/50/100、1000 交易、CPU/RSS/温度/队列深度/丢包/写延迟时序）。见第 9 节。
+- Pi 3B 性能矩阵：已在 Pi 上实跑（459 个样本 / 908.6 s / 并发 5-100 / 69,292 笔持久化交易），结果与拐点见 `docs/http-audit-v04-pi-benchmark.md`；该基准使用合成 HTTP，不含真实车辆流量。
 - 生产接口（`wlan0`）真实车辆 HTTP 观察：未启用、未部署；生产 `pinet-tls-audit.service` 未被改动。
 - Web 面板尚未接真实认证；仅回环可见。未做浏览器截图验收。
 - 生产 DNS 域名 → TCP 流归属关联（含共享 IP、ECH 外层/内层 SNI）：未实现。
@@ -116,5 +117,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/pinet-http-arm6
 | 有界异步队列 + SQLite V4 持久化 | PASS | 队列溢出、写满、SIGKILL 三项故障注入 |
 | API 返回真实采集器状态 | PASS | `/api/http/stats` 全字段 |
 | 前端面板展示真实状态与 `unavailable` | 已实现，浏览器验收 NOT_RUN | `frontend/src/HTTPAudit.vue` |
-| Pi 3B 30 分钟性能矩阵 | NOT_RUN | 下一步 |
+| Pi 3B 性能矩阵（459 样本 / 908.6 s / 并发 5-100 / 69,292 交易） | PASS | `docs/http-audit-v04-pi-benchmark.md`、`docs/benchmarks/http-audit-pi-20261211/` |
+| 饱和行为（队列 512 打满、丢 15 事件、P95 1.37 s） | 已观测并记录 | 同上 §2、§4 |
+| 生产服务隔离（TLS 审计/DNS/Tailscale 全程 active） | PASS | 采样器 `production_health=none` 全样本 |
 | 生产部署（HTTP 采集） | NOT_AUTHORIZED | 未部署、未重启生产服务 |

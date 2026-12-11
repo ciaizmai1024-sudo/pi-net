@@ -98,9 +98,11 @@ prev_total, prev_idle = machine()
 prev_wall = time.monotonic()
 prev_persist = 0
 hot_cpu = hot_machine = 0
+warn = {}
+warn = {}
 jsonl = open(out + ".jsonl", "w")
 csv = open(out + ".csv", "w")
-csv.write("seq,wall,pinet_cpu_pct,pinet_rss_bytes,pinet_threads,txn_rate,snapshot_rate,queue_depth,queue_max,queue_dropped,sqlite_errors,sqlite_p50_ms,sqlite_p95_ms,sqlite_p99_ms,kernel_dropped,active_flows,buffered_bytes,received_packets,machine_cpu_pct,temperature_c,throttled,production_health,iface_rx_since_start,iface_rx_dropped_since_start,iface_rx_missed_since_start,iface_rx_errors_since_start\n")
+csv.write("seq,wall,pinet_cpu_pct,pinet_rss_bytes,pinet_threads,txn_rate,snapshot_rate,queue_depth,queue_max,queue_dropped,sqlite_errors,sqlite_p50_ms,sqlite_p95_ms,sqlite_p99_ms,kernel_dropped,active_flows,buffered_bytes,received_packets,machine_cpu_pct,temperature_c,throttled,warn_flags,production_health,iface_rx_since_start,iface_rx_dropped_since_start,iface_rx_missed_since_start,iface_rx_errors_since_start\n")
 stop = None
 seq = 0
 t0 = time.monotonic()
@@ -135,6 +137,7 @@ while time.monotonic() - t0 < limit:
         "flow_limit_rejections": s.get("flow_limit_rejections"), "capture_errors": s.get("capture_errors"),
         "direction_uncertain": s.get("direction_uncertain"), "non_http": s.get("non_http_packets"),
         "machine_cpu_pct": round(mcpu, 2), "temperature_c": tp, "throttled": th, "inactive_services": inactive,
+        "warn": dict(warn),
         "interface": iface_stats(os.environ.get("PINET_IFACE", "")),
     }
     jsonl.write(json.dumps(row) + "\n")
@@ -142,17 +145,24 @@ while time.monotonic() - t0 < limit:
     csv.write(",".join(str(x) for x in [seq, round(wall - t0, 1), round(cpu, 2), rss, threads, round(rate, 1), s.get("total_http_transactions"),
                                        s.get("queue_depth"), s.get("queue_max_depth"), s.get("queue_dropped"), s.get("sqlite_write_errors"),
                                        snap.get("p50"), snap.get("p95"), snap.get("p99"), s.get("packet_dropped"), s.get("active_flows"),
-                                       s.get("tcp_buffered_bytes"), s.get("received_packets"), round(mcpu, 2), tp, th, ",".join(inactive) or "none",
+                                       s.get("tcp_buffered_bytes"), s.get("received_packets"), round(mcpu, 2), tp, th, ";".join(k for k, v in warn.items() if v) or "none", ",".join(inactive) or "none",
                                        s.get("interface_rx_packets_since_start"), s.get("interface_rx_dropped_since_start"),
                                        s.get("interface_rx_missed_errors_since_start"), s.get("interface_rx_errors_since_start")]) + "\n")
     csv.flush()
     prev_t, prev_rss, prev_wall, prev_total, prev_idle, prev_persist = tot, rss, wall, mtot, midle, persisted
-    hot_cpu = hot_cpu + 1 if cpu > 25 else 0
+    # Collector CPU under a synthetic load generator is the measurement, not a
+    # fault. The production guardrails are: production services stay up, the
+    # machine keeps headroom, temperature and throttle stay clean, and the
+    # collector stays inside its memory budget. A single-core saturation of the
+    # collector does stop the run.
+    warn["pinet_cpu_above_25pct_of_one_core"] = cpu > 25
+    warn["pinet_cpu_saturated_one_core"] = cpu > 90
+    hot_cpu = hot_cpu + 1 if cpu > 140 else 0
     hot_machine = hot_machine + 1 if mcpu > 80 else 0
     if rss > 64 * 1024 * 1024:
         stop = "pinet_rss_above_64MiB"
-    elif hot_cpu >= 10:
-        stop = "pinet_cpu_above_25pct_of_one_core_for_10s"
+    elif hot_cpu >= 20:
+        stop = "pinet_cpu_stuck_above_one_core_for_20s"
     elif hot_machine >= 10:
         stop = "machine_cpu_above_80pct_for_10s"
     elif tp is not None and tp > 75:

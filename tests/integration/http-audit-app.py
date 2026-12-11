@@ -242,7 +242,7 @@ def drive(ip, port, mode):
             c = http.client.HTTPConnection(ip, int(port), timeout=30)
             try:
                 results.append(("netem%d" % i,) + req(c, "POST", "/netem%d?token=SECRET-NETEM-%d" % (i, i), os.environ.get("HTTP_TEST_HOST", "netem.test"),
-                                {"Content-Type": "application/octet-stream"}, b"x" * 8192))
+                                {"Content-Type": "application/octet-stream"}, b"x" * int(os.environ.get("HTTP_TEST_BODY_BYTES", "8192"))))
             except Exception as e:
                 results.append(("netem%d" % i, "error", type(e).__name__))
             finally:
