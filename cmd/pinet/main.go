@@ -161,6 +161,16 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	tlsStats := func() map[string]any {
 		stats := map[string]any{"capture_configured": tlsCapture != nil, "received_packets": nil, "kernel_drops": nil, "rejected_frames": nil, "capture_errors": nil, "emitted_events": nil, "queue_depth": nil, "queue_drops": nil, "sqlite_writes": nil, "sqlite_write_failures": nil, "active_flows": nil, "buffered_bytes": nil}
 		if tlsCapture != nil {
+			stats["interface"] = tlsCapture.Interface
+			stats["client_ip"] = tlsCapture.ClientIP.String()
+			stats["client_mac"] = tlsCapture.ClientMAC.String()
+			stats["destination_port"] = tlsCapture.DestinationPort
+			if started := tlsCapture.StartedUnixNano.Load(); started != 0 {
+				stats["capture_started_at"] = time.Unix(0, started).UTC()
+			}
+			if tlsCapture.DropStatsAvailable.Load() {
+				stats["kernel_drops"] = tlsCapture.KernelDropped.Load()
+			}
 			stats["capture_running"] = tlsCapture.Running.Load()
 			if tlsCapture.Running.Load() {
 				stats["active_flows"] = tlsCapture.ActiveFlows.Load()

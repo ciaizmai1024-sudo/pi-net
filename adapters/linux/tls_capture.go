@@ -15,19 +15,33 @@ import (
 // TLSCapture is opt-in and observes only packets from one explicit client.
 // It never writes packet payload to storage; emit must not block.
 type TLSCapture struct {
-	Interface       string
-	ClientIP        netip.Addr
-	ClientMAC       net.HardwareAddr
-	DestinationPort uint16
-	Emit            func(telemetry.TLSFlowEvent)
-	Received        atomic.Uint64
-	Rejected        atomic.Uint64
-	Errors          atomic.Uint64
-	Emitted         atomic.Uint64
-	KernelDropped   atomic.Uint64
-	ActiveFlows     atomic.Uint64
-	PrefixBytes     atomic.Uint64
-	Running         atomic.Bool
+	Interface          string
+	ClientIP           netip.Addr
+	ClientMAC          net.HardwareAddr
+	DestinationPort    uint16
+	Emit               func(telemetry.TLSFlowEvent)
+	Received           atomic.Uint64
+	Rejected           atomic.Uint64
+	Errors             atomic.Uint64
+	Emitted            atomic.Uint64
+	KernelDropped      atomic.Uint64
+	ActiveFlows        atomic.Uint64
+	PrefixBytes        atomic.Uint64
+	Running            atomic.Bool
+	DropStatsAvailable atomic.Bool
+	StartedUnixNano    atomic.Int64
+}
+
+// updateDropStatistics consumes one reset-on-read kernel delta. Only the
+// capture goroutine calls this; readers access the atomics concurrently.
+func (c *TLSCapture) updateDropStatistics(read func() (*unix.TpacketStats, error)) {
+	s, err := read()
+	if err != nil {
+		c.DropStatsAvailable.Store(false)
+		return
+	}
+	c.KernelDropped.Add(uint64(s.Drops))
+	c.DropStatsAvailable.Store(true)
 }
 
 func (c *TLSCapture) Run(ctx context.Context) error {
@@ -53,14 +67,15 @@ func (c *TLSCapture) Run(ctx context.Context) error {
 	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
 		return err
 	}
+	c.StartedUnixNano.Store(time.Now().UnixNano())
 	c.Running.Store(true)
 	defer c.Running.Store(false)
-	defer func() {
-		s, e := unix.GetsockoptTpacketStats(fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
-		if e == nil {
-			c.KernelDropped.Add(uint64(s.Drops))
-		}
-	}()
+	readDrops := func() {
+		c.updateDropStatistics(func() (*unix.TpacketStats, error) {
+			return unix.GetsockoptTpacketStats(fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
+		})
+	}
+	defer readDrops()
 	packet := make([]byte, 65535)
 	var sampled time.Time
 	sample := func(now time.Time) {
@@ -68,6 +83,7 @@ func (c *TLSCapture) Run(ctx context.Context) error {
 			return
 		}
 		manager.Expire(now)
+		readDrops()
 		flows, bytes := manager.Snapshot()
 		c.ActiveFlows.Store(uint64(flows))
 		c.PrefixBytes.Store(uint64(bytes))

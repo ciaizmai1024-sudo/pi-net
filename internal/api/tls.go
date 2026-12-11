@@ -33,7 +33,24 @@ func WithTLSAudit(next http.Handler, store *sqlite.Store, stats func() map[strin
 			return
 		}
 		if r.URL.Path == "/api/tls/stats" {
-			json.NewEncoder(w).Encode(stats())
+			result := stats()
+			if r.URL.Query().Has("start_time") || r.URL.Query().Has("end_time") {
+				start, e1 := time.Parse(time.RFC3339, r.URL.Query().Get("start_time"))
+				end, e2 := time.Parse(time.RFC3339, r.URL.Query().Get("end_time"))
+				if e1 != nil || e2 != nil || !start.Before(end) || end.Sub(start) > 48*time.Hour {
+					http.Error(w, "invalid summary time range", http.StatusBadRequest)
+					return
+				}
+				summary, err := store.TLSSummary(r.Context(), start, end)
+				if err != nil {
+					http.Error(w, "database error", http.StatusInternalServerError)
+					return
+				}
+				result["summary"] = summary
+				result["summary_start"] = start
+				result["summary_end"] = end
+			}
+			json.NewEncoder(w).Encode(result)
 			return
 		}
 		if id := strings.TrimPrefix(r.URL.Path, "/api/tls/flows/"); r.URL.Path != "/api/tls/flows" && id != r.URL.Path {
