@@ -182,6 +182,10 @@ func (m *TCPDuplexManager) Expire(now time.Time) []TCPFlowKey {
 }
 func (m *TCPDuplexManager) Len() int { return len(m.flows) }
 
+// Close discards a flow without a network reset event, for example when an
+// upper-layer parser rejects the connection.
+func (m *TCPDuplexManager) Close(k TCPFlowKey) { m.remove(k) }
+
 // BufferedBytes sums the accounted fixed arrays of live flows.
 func (m *TCPDuplexManager) BufferedBytes() int {
 	n := 0

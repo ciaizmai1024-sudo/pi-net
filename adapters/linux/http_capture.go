@@ -1,0 +1,288 @@
+package linux
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"pinet/internal/telemetry"
+)
+
+// HTTPCapture is an opt-in passive HTTP/1 observer for one client on one
+// interface. It never writes packet payload to storage and never decrypts
+// anything; TLS, QUIC and undecryptable traffic are counted, not parsed.
+// Running this alongside the separate TLS capture means two AF_PACKET sockets
+// on the same interface; both are individually bounded and neither is enabled
+// by default.
+type HTTPCapture struct {
+	Interface          string
+	ClientIPv4         netip.Addr
+	ClientIPv6         netip.Addr
+	ClientMAC          net.HardwareAddr
+	Ports              []uint16
+	MaxFlows           int
+	WindowBytes        int
+	HistoryBytes       int
+	MaxBufferBytes     int
+	IdleTimeout        time.Duration
+	Key                []byte
+	Emit               func(telemetry.HTTPAuditEvent)
+	Receive            atomic.Uint64
+	Rejected           atomic.Uint64
+	NonHTTP            atomic.Uint64
+	Errors             atomic.Uint64
+	DirectionUncertain atomic.Uint64
+	Emitted            atomic.Uint64
+	FlowLimitRejected  atomic.Uint64
+	ParsedRequests     atomic.Uint64
+	ParsedResponses    atomic.Uint64
+	Incomplete         atomic.Uint64
+	KernelDropped      atomic.Uint64
+	ActiveFlows        atomic.Uint64
+	BufferedBytes      atomic.Uint64
+	Running            atomic.Bool
+	DropAvailable      atomic.Bool
+	StartedUnixNano    atomic.Int64
+	// internal, set by Run
+	streams map[telemetry.TCPFlowKey]*httpAuditFlow
+	manager *telemetry.TCPDuplexManager
+}
+
+type httpAuditFlow struct {
+	stream     *telemetry.HTTPStream
+	id         string
+	observedAt time.Time
+}
+
+func (c *HTTPCapture) Validate() error {
+	if !validInterfaceName(c.Interface) || len(c.ClientMAC) != 6 || len(c.Ports) == 0 || len(c.Ports) > 8 {
+		return errors.New("HTTP capture requires an interface, client MAC and 1-8 TCP ports")
+	}
+	if !c.ClientIPv4.IsValid() && !c.ClientIPv6.IsValid() {
+		return errors.New("HTTP capture requires an explicit client IPv4 or IPv6 address")
+	}
+	if c.MaxFlows < 1 || c.MaxFlows > 2048 || c.WindowBytes < 1 || c.WindowBytes > 65535 || c.HistoryBytes < 0 || c.MaxBufferBytes < 0 || c.IdleTimeout <= 0 {
+		return errors.New("HTTP capture bounds are invalid")
+	}
+	if len(c.Key) < 32 {
+		return errors.New("HTTP capture requires a local HMAC key of at least 32 bytes")
+	}
+	for _, p := range c.Ports {
+		if p == 0 {
+			return errors.New("HTTP capture port must not be zero")
+		}
+	}
+	return nil
+}
+
+// classifyPayload rejects TLS and other non-HTTP/1 client traffic before the
+// parser sees it. Only a leading HTTP method token, "HTTP/" or a TLS record
+// is decided; anything else stays unclassified until more bytes arrive.
+func httpPayloadKind(b []byte) string {
+	if len(b) == 0 {
+		return "unknown"
+	}
+	if b[0] == 0x16 || b[0] == 0x17 {
+		return "tls"
+	}
+	for _, m := range []string{"GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", "TRACE ", "CONNECT ", "HTTP/"} {
+		if len(b) >= len(m) && string(b[:len(m)]) == m {
+			return "http"
+		}
+	}
+	if (b[0] < 'A' || b[0] > 'Z') && b[0] != 'H' {
+		return "non_http"
+	}
+	return "unknown"
+}
+
+func (c *HTTPCapture) flowID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func (c *HTTPCapture) Run(ctx context.Context) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	iface, err := net.InterfaceByName(c.Interface)
+	if err != nil {
+		return err
+	}
+	manager, err := telemetry.NewTCPDuplexManager(c.MaxFlows, c.WindowBytes, c.HistoryBytes, c.MaxBufferBytes, c.IdleTimeout)
+	if err != nil {
+		return err
+	}
+	c.manager = manager
+	c.streams = map[telemetry.TCPFlowKey]*httpAuditFlow{}
+	defer func() { c.streams = nil }()
+
+	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW, int(htons(unix.ETH_P_ALL)))
+	if err != nil {
+		return fmt.Errorf("open HTTP packet socket: %w", err)
+	}
+	defer unix.Close(fd)
+	if err = unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ALL), Ifindex: iface.Index}); err != nil {
+		return err
+	}
+	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
+		return err
+	}
+	c.StartedUnixNano.Store(time.Now().UnixNano())
+	c.Running.Store(true)
+	defer c.Running.Store(false)
+
+	readDrops := func() {
+		s, err := unix.GetsockoptTpacketStats(fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
+		if err != nil {
+			c.DropAvailable.Store(false)
+			return
+		}
+		c.KernelDropped.Add(uint64(s.Drops))
+		c.DropAvailable.Store(true)
+	}
+	defer readDrops()
+
+	closeFlow := func(k telemetry.TCPFlowKey) {
+		if f := c.streams[k]; f != nil {
+			f.stream.Close()
+			delete(c.streams, k)
+		}
+	}
+	packet := make([]byte, 65535)
+	var sampled time.Time
+	sample := func(now time.Time) {
+		if now.Sub(sampled) < time.Second {
+			return
+		}
+		for _, k := range manager.Expire(now) {
+			closeFlow(k)
+		}
+		readDrops()
+		c.ActiveFlows.Store(uint64(manager.Len()))
+		c.BufferedBytes.Store(uint64(manager.BufferedBytes()))
+		sampled = now
+	}
+
+	observe := func(now time.Time) {
+		if ctx.Err() != nil {
+			return
+		}
+		n, _, e := unix.Recvfrom(fd, packet, 0)
+		if e != nil {
+			if e == unix.EAGAIN || e == unix.EWOULDBLOCK || e == unix.EINTR {
+				sample(now)
+				return
+			}
+			c.Errors.Add(1)
+			return
+		}
+		c.Receive.Add(1)
+		sample(now)
+		frame, ok := ParseHTTPFrame(packet[:n], c.ClientIPv4, c.ClientIPv6, c.ClientMAC)
+		if !ok {
+			c.Rejected.Add(1)
+			return
+		}
+		var wanted bool
+		for _, p := range c.Ports {
+			if frame.ServerPort == p {
+				wanted = true
+				break
+			}
+		}
+		if !wanted {
+			c.Rejected.Add(1)
+			return
+		}
+		key := telemetry.TCPFlowKey{Source: frame.ClientIP, Destination: frame.ServerIP, SourcePort: frame.ClientPort, DestinationPort: frame.ServerPort, Interface: c.Interface}
+		audit := c.streams[key]
+		if audit != nil {
+			audit.observedAt = now
+		}
+		if audit == nil {
+			switch httpPayloadKind(frame.Payload) {
+			case "tls", "non_http":
+				c.NonHTTP.Add(1)
+				return
+			}
+			id := c.flowID()
+			if id == "" {
+				c.Errors.Add(1)
+				return
+			}
+			stream, err := telemetry.NewHTTPStream(c.Key, 8, func(t telemetry.HTTPTransaction) {
+				event := telemetry.HTTPAuditEventFrom(t, telemetry.HTTPAuditContext{
+					ClientIP: frame.ClientIP.String(), ClientMAC: frame.ClientMAC, ServerIP: frame.ServerIP.String(),
+					ClientPort: frame.ClientPort, ServerPort: frame.ServerPort, Interface: c.Interface,
+					ObservedAt: audit.observedAt, FlowID: id, CaptureSource: "passive_af_packet_http1",
+				})
+				c.Emitted.Add(1)
+				if event.Method != "" {
+					c.ParsedRequests.Add(1)
+				}
+				if event.Status != nil {
+					c.ParsedResponses.Add(1)
+				}
+				if event.RequestResponseStatus != "paired" {
+					c.Incomplete.Add(1)
+				}
+				if c.Emit != nil {
+					c.Emit(event)
+				}
+			})
+			if err != nil {
+				c.Errors.Add(1)
+				return
+			}
+			audit = &httpAuditFlow{stream: stream, id: id, observedAt: now}
+			c.streams[key] = audit
+		}
+		closed, err := manager.Observe(key, frame.FromClient, frame.Sequence, frame.SYN, frame.FIN, frame.RST, frame.Payload, now, func(fromClient bool, b []byte) error {
+			if e := audit.stream.Feed(fromClient, b); e != nil {
+				return e
+			}
+			return nil
+		})
+		if errors.Is(err, telemetry.ErrTCPFlowLimit) {
+			c.FlowLimitRejected.Add(1)
+			closeFlow(key)
+			return
+		}
+		if err != nil {
+			if errors.Is(err, telemetry.ErrTCPHandshake) {
+				c.DirectionUncertain.Add(1)
+			} else {
+				c.Errors.Add(1)
+			}
+			if !closed {
+				manager.Close(key)
+				closed = true
+			}
+		}
+		if closed {
+			closeFlow(key)
+		}
+	}
+
+	for {
+		if ctx.Err() != nil {
+			for k := range c.streams {
+				manager.Close(k)
+				closeFlow(k)
+			}
+			return nil
+		}
+		observe(time.Now())
+	}
+}
