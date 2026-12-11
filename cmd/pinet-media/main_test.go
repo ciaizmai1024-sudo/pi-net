@@ -89,6 +89,38 @@ func TestFinishRecordsReasonsAndBreaksIntegrity(t *testing.T) {
 	}
 }
 
+func TestExperimentReportsRunningOnlyWhileActive(t *testing.T) {
+	e := newTestExperiment(t)
+	if e.isRunning() {
+		t.Fatal("an experiment that never started must not report running")
+	}
+	e.setRunning(true)
+	if !e.isRunning() {
+		t.Fatal("a live experiment must report running")
+	}
+	rr := httptest.NewRecorder()
+	e.handleState(rr, httptest.NewRequest(http.MethodGet, "/api/media/state", nil))
+	var state map[string]any
+	if err := json.NewDecoder(rr.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state["running"] != true || state["stopped"] != false {
+		t.Fatalf("live state %+v", state)
+	}
+	e.finish("signal_received")
+	if e.isRunning() {
+		t.Fatal("finished experiment still reports running")
+	}
+	rr = httptest.NewRecorder()
+	e.handleState(rr, httptest.NewRequest(http.MethodGet, "/api/media/state", nil))
+	if err := json.NewDecoder(rr.Body).Decode(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state["running"] != false || state["stopped"] != true {
+		t.Fatalf("finished state %+v", state)
+	}
+}
+
 func TestPhaseMarkSnapsToARealPacketArrival(t *testing.T) {
 	e := newTestExperiment(t)
 	// The most recent observation is the boundary a mark should snap to, instead

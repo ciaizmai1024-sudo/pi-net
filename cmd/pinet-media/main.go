@@ -28,6 +28,7 @@ import (
 	"pinet/internal/config"
 	"pinet/internal/media"
 	"pinet/internal/telemetry"
+	"pinet/internal/web"
 )
 
 type options struct {
@@ -493,6 +494,15 @@ func (e *experiment) reasons() []string {
 // finish performs the shutdown order the experiment contract requires: stop
 // receiving packets, stop accepting marks, drain the persistence queue, close
 // the SQLite writes, then record why and whether the data is intact.
+// setRunning publishes the experiment state honestly. It is turned on when the
+// capture and monitor goroutines are live, and off by finish(); a process that
+// never started must not report running, and a running one must not report idle.
+func (e *experiment) setRunning(v bool) {
+	e.mu.Lock()
+	e.running = v
+	e.mu.Unlock()
+}
+
 func (e *experiment) finish(reasons ...string) {
 	e.mu.Lock()
 	if e.stopped {
@@ -668,6 +678,10 @@ func run() error {
 	mux.HandleFunc("/api/media/report", exp.handleReport)
 	mux.HandleFunc("/api/media/monitor", exp.handleMonitor)
 	mux.HandleFunc("/api/media/state", exp.handleState)
+	// The same embedded Vue application serves the experiment panel, so the
+	// operator sees the run at the experiment process address instead of only
+	// through log output.
+	mux.Handle("/", web.Handler())
 	server.Handler = mux
 	ln, err := net.Listen("tcp", apiAddr)
 	if err != nil {
@@ -690,6 +704,7 @@ func run() error {
 		default:
 		}
 	})
+	exp.setRunning(true)
 	logger.Info("media experiment running", "interface", o.iface, "api", apiAddr, "db", o.database,
 		"client_mac", o.clientMAC, "ports", o.ports, "max_duration", o.limits.MaxDuration)
 

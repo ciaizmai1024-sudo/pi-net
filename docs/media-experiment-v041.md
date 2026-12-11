@@ -152,9 +152,47 @@ API、未知阶段名在发出请求前即拒绝；被实验拒绝时以非零�
 | 持久化队列 | 队列深度/峰值/丢弃 | 可用 |
 | SQLite | 写错误、清理错误 | 可用 |
 
+## P0-8 Web 实验面板
+
+`frontend/src/MediaExperiment.vue` 是同一个 Vue 应用中的独立面板，`pinet-media`
+也用同一份内嵌前端（`internal/web`）在实验 API 地址上服务，因此操作员在
+`http://127.0.0.1:18092/#media-experiment` 就能看到：
+
+- 状态行：运行/结束、停止原因、采集完整性（未评估时明确写未评估）、报文时刻来源、
+  哪些阶段边界是内核精确的、哪些边界不确定；
+- 资源卡片：RSS 最近/峰值、CPU 峰值、温度、节流标志、最低可用内存、时钟跳变；
+  读数不可用时显示"不可用"，不按 0 处理；
+- 五层丢包卡片（AF_PACKET、网卡、TCP 重组、持久化队列、SQLite），
+  不可用的计数器仍显示"不可用"；
+- 阶段时间线表：每阶段时长、边界时钟来源、是否不确定、观测包数、IP 上下行、
+  payload 上下行、HTTP 事务与状态码，外加 `unattributed_by_time` 行与边界 caveat；
+- 域名归因表：名称来源（HTTP Host / SNI / ECH 外层 / DNS TTL 推断 / 无法命名）、
+  观测或推断、共享地址标注、声明长度合计与观测 payload 合计并列；
+- 重复播放候选表（每条都带"不能证明"）与证据来源健康表
+  （是否配置、是否可用、已读记录数、是否截断、最近错误）；
+- 方法边界清单（与报告文件同一来源）。
+
+浏览器验收由 `scripts/test-media-web-render.sh` 驱动：在一次性 Docker 容器里建立
+netns + veth，用 `http-audit-app.py music-server/music-client` 产生 NetEase 风格的
+合成音频流量，用 `media-fake-services.py` 顶替网关 DNS 清单与 TLS 审计 API
+（含每条应答的 TTL），再用 `pinet-media-mark` 依次标记
+`play_start → play_stable → play_stop → repeat_start → repeat_stable → finished`，
+最后由无界面 Chromium 抓取 DOM 与截图。断言内容包括：七个阶段全部出现、
+`iot102.music.126.net` 以 `http_host_header` 归因并标注共享地址、
+`etag_reused` 候选跨 `play_start`/`repeat_start`、`content_range_overlap` 候选、
+六条标记中除首次标记（当时还没有流量，退回墙上时钟并标不确定）外均为
+`kernel_packet_clock`、五层丢包与"不可用"读数、以及报告目录里的五个文件。
+
+`docs/screenshots/pinet-media-experiment-panel.png` 是这条链路的截图证据。
+
+与 HTTP 审计面板的抓取差异：HTTP 审计面板用普通加载加重试即可；实验面板的普通
+加载总在首次轮询应答前就被 dump，因此同一脚本会依次尝试普通加载、
+`--virtual-time-budget=8000`、`--timeout=8000` 等策略，并记录哪种真正渲染出来。
+`--virtual-time-budget` 会压缩虚拟时间，可能让网络应答落在虚拟时间之后，所以两个
+面板不能共用同一组抓取参数，脚本会把实际生效的参数打印出来。
+
 ## 本轮未做
 
-- Web 实验面板（P0-8）与浏览器验证。
 - Pi 3B 上 `pinet-media` 的资源矩阵实测（本轮为单元测试 + 交叉编译 + 上一次
   HTTP 审计基线数据；实验进程尚未在 Pi 上跑过完整 30 分钟）。
 - 真实车辆实验与真实报告（需单独授权）。

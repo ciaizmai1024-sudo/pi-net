@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import TLSAudit from './TLSAudit.vue'
 import HTTPAudit from './HTTPAudit.vue'
+import MediaExperiment from './MediaExperiment.vue'
 
 type Dashboard = {
   status: 'not_ready' | 'ready'
@@ -239,6 +240,7 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
     </section>
     <TLSAudit />
     <HTTPAudit />
+    <MediaExperiment />
     <section v-if="dashboard?.capabilities.connections === 'available'" class="panel connections-panel">
       <div class="panel-title"><div><h2>AP 客户端连接（只读）</h2><p>来自内核 conntrack；仅按当前在线客户端 IPv4/IPv6 地址匹配原始源地址。需显式启用 -conntrack-accounting 才有逐连接 IP 层字节/包计数（含头部及重传，不等同文件有效载荷）；域名是同客户端 DNS A/AAAA 短时推断，不是 SNI/应用层实测。</p></div><span class="client-count">{{ connections.length }} 条</span></div>
       <p v-if="connectionInventoryError" class="footnote">conntrack 当前不可用（权限或内核支持）。</p>

@@ -1,3 +1,51 @@
+# 浏览器渲染验收
+
+两条无界面 Chromium 验收链路，都用一次性 Docker 容器 + 独立 mount/net namespace，
+真实进程 + 真实抓包，不用假数据：
+
+```sh
+scripts/test-web-render.sh          # HTTP 审计面板（pinet 进程）
+scripts/test-media-web-render.sh    # 媒体实验面板（pinet-media 进程）
+```
+
+两者共同要求：Alpine 容器内安装 `chromium font-noto-cjk font-noto-emoji`
+（缺 CJK 字体时中文全部渲染成空白，DOM 断言仍会通过而截图不可读）；不使用
+`--virtual-time-budget` 之外的猜测；截图落在 `docs/screenshots/`。
+
+## HTTP 审计面板
+
+`tests/integration/web-render.sh` 在 netns + veth 上抓真实 HTTP 流量，抓取时
+用普通加载 + 重试直到 DOM 出现被采集到的域名。`--virtual-time-budget` 曾让
+Chromium 在 SPA 取到数据前就结束，因此不能对该面板使用。
+
+## 媒体实验面板
+
+`tests/integration/media-web-render.sh` 额外做了三件事：DNS/TLS 证据由
+`tests/integration/media-fake-services.py` 顶替（含每条应答的 TTL 与 ECH 外层名
+两种解析状态），阶段由 `pinet-media-mark` 真实标记，报告文件由实验进程写盘后再断言。
+
+该面板的抓取策略与 HTTP 审计面板不同：普通加载总是在实验 API 应答前就 dump，
+脚本按 普通加载 → `--virtual-time-budget=8000` → `--timeout=8000` → 更长预算
+的顺序尝试，并把真正生效的参数打印为 `dom_ready_after=N flags=[...]`。
+读取 DOM 就绪信号用的是"HTTP Host 头（直接观测）"这一仅渲染后存在的标签；
+单独用域名做就绪判断会被无关的输入框占位符骗过（脚本注释里记了这点）。
+
+断言覆盖：七个阶段（含 `idle` 与 `finished`）、`http_host_header` 归因加共享地址
+标注、`etag_reused` 候选跨 `play_start`/`repeat_start`、`content_range_overlap`
+候选、阶段字节分层列、五层丢包卡片、温度/AF_PACKET 等不可用读数显示为"不可用"、
+报告目录里 `report.md`、`report.json`、`timeline.json`、`samples.jsonl`、
+`CHECKSUMS.txt` 五个文件都存在。
+
+`PACKET_STATISTICS` 是否存在取决于内核：Pi 3B 的 6.18.65+rpt-rpi-v8 不提供，
+容器宿主内核通常提供。脚本打印该可用性而不假设某一侧，两种情况都必须以"可用/
+不可用"如实呈现，不能按 0 处理。
+
+产物：`docs/screenshots/pinet-http-dashboard.png`、
+`docs/screenshots/pinet-http-audit-panel.png`、
+`docs/screenshots/pinet-media-experiment-panel.png`。
+媒体实验的 `media-report/` 目录是一次性测试输出，不进版本库；容器写出的文件属主
+是 root，脚本在退出陷阱里 `chmod -R 777` 以便主机用户重跑时无需手工清理。
+
 # Web 面板浏览器渲染验收（HTTP Audit V0.4）
 
 生成方式：`scripts/test-web-render.sh`（临时 Docker 容器 + `unshare -m -n` 独立挂载与网络命名空间 + veth 对 `wg0`/`wc0`）。容器内先跑真实采集（AF_PACKET → TCP 重组 → HTTP 解析 → SQLite），再用无头 Chromium 158（Alpine，含 `font-noto-cjk` 中文字体）加载内嵌前端并截图，同时 `--dump-dom` 校验渲染结果里确实出现采集到的数据。
