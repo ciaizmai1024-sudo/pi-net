@@ -50,18 +50,24 @@ func (p *phases) mark(name string, now time.Time) error {
 	p.items = append(p.items, phase{Name: name, Start: now.UTC()})
 	return nil
 }
-func (p *phases) observe(upload bool, n uint32) {
-	if len(p.items) == 0 || p.finished {
-		return
+
+// observeAt uses the kernel CLOCK_REALTIME timestamp, allowing a queued packet
+// read after a phase transition to be charged to its actual earlier phase.
+func (p *phases) observeAt(at time.Time, upload bool, n uint32) bool {
+	for i := len(p.items) - 1; i >= 0; i-- {
+		v := &p.items[i]
+		if !at.Before(v.Start) && (v.End.IsZero() || at.Before(v.End)) {
+			if upload {
+				v.UploadBytes += uint64(n)
+				v.UploadPackets++
+			} else {
+				v.DownloadBytes += uint64(n)
+				v.DownloadPackets++
+			}
+			return true
+		}
 	}
-	v := &p.items[len(p.items)-1]
-	if upload {
-		v.UploadBytes += uint64(n)
-		v.UploadPackets++
-	} else {
-		v.DownloadBytes += uint64(n)
-		v.DownloadPackets++
-	}
+	return false
 }
 func (p *phases) close(now time.Time) {
 	if len(p.items) > 0 && !p.finished {

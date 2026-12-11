@@ -10,6 +10,6 @@ python3 -c 'import socket,time; s=socket.socket();s.bind(("10.77.0.1",18088));s.
 { echo baseline; sleep 4; echo play_1; sleep 3; echo play_2; sleep 3; echo finish; } | "${OBSERVER:-/tmp/pinet-traffic-observe}" -interface pg0 -client-ip 10.77.0.2 -client-mac 02:00:00:00:00:02 -duration 15s -interactive-stages >"$d/result.json"
 python3 - "$d/result.json" <<'PY'
 import json,sys
-x=json.load(open(sys.argv[1])); p=x['phases'];flows=[f for f in x['flows'] if f['remote_port']==18088];print('LONG_FLOW_PHASES',[(a['name'],a['download_ip_bytes']) for a in p],'matching_flows',len(flows),'drops',x['kernel_drops']);assert x['phase_finished'] and len(flows)==1 and len(p)==3 and all(a['download_ip_bytes']>=16384 for a in p)
+x=json.load(open(sys.argv[1])); p=x['phases'];flows=[f for f in x['flows'] if f['remote_port']==18088];print('LONG_FLOW_PHASES',[(a['name'],a['download_ip_bytes']) for a in p],'matching_flows',len(flows),'drops',x['kernel_drops'],'timestamp_missing',x['timestamp_missing_packets'],'latency_samples',x['processing_latency_samples']);assert x['phase_finished'] and len(flows)==1 and len(p)==3 and all(a['download_ip_bytes']>=16384 for a in p);assert x['kernel_timestamps_enabled'] and x['timestamp_missing_packets']==0 and x['processing_latency_samples']>0
 PY
 echo ISOLATED_ONE_TCP_FLOW_THREE_PHASES_PASS

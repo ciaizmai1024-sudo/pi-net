@@ -85,13 +85,22 @@ func run() error {
 	if e = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); e != nil {
 		return e
 	}
+	timestampsEnabled := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TIMESTAMPNS_NEW, 1) == nil
+	if !timestampsEnabled {
+		timestampsEnabled = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TIMESTAMPNS, 1) == nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	start := time.Now()
 	end := start.Add(*duration)
 	buf := make([]byte, 65536)
+	oob := make([]byte, unix.CmsgSpace(16))
 	flows := map[key]*flow{}
 	var packets, rejected, overflow uint64
+	var missingTimestamps, unassignedPackets, unassignedBytes, negativeLatency uint64
+	var latencyCount uint64
+	var latencySum, latencyMax time.Duration
+	clockJump := false
 	var ps phases
 	var marks <-chan string
 	if *interactive {
@@ -130,7 +139,7 @@ loop:
 			}
 		default:
 		}
-		n, addr, err := unix.Recvfrom(fd, buf, 0)
+		n, oobn, flags, addr, err := unix.Recvmsg(fd, buf, oob, 0)
 		if err != nil {
 			if err == unix.EINTR || err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 				continue
@@ -152,10 +161,37 @@ loop:
 			rejected++
 			continue
 		}
-		ps.observe(p.Upload, p.IPBytes)
+		processed := time.Now()
+		wallElapsed := processed.UTC().Sub(start.UTC())
+		monotonicElapsed := processed.Sub(start)
+		if delta := wallElapsed - monotonicElapsed; delta > time.Second || delta < -time.Second {
+			clockJump = true
+			break
+		}
+		packetTime, timestampOK := kernelTimestamp(oob[:oobn], flags)
+		if !timestampOK {
+			missingTimestamps++
+			unassignedPackets++
+			unassignedBytes += uint64(p.IPBytes)
+		} else {
+			delay := processed.UTC().Sub(packetTime)
+			if delay < 0 {
+				negativeLatency++
+			} else {
+				latencyCount++
+				latencySum += delay
+				if delay > latencyMax {
+					latencyMax = delay
+				}
+			}
+			if !ps.observeAt(packetTime, p.Upload, p.IPBytes) {
+				unassignedPackets++
+				unassignedBytes += uint64(p.IPBytes)
+			}
+		}
 		k := key{p.ClientIP, p.RemoteIP, p.ClientPort, p.RemotePort, p.Protocol}
 		v := flows[k]
-		now := time.Now().UTC()
+		now := processed.UTC()
 		if v == nil {
 			if len(flows) >= *limit {
 				overflow++
@@ -211,7 +247,11 @@ loop:
 		}
 		return list[i].ClientPort < list[j].ClientPort
 	})
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"client_ip": ip.String(), "client_mac": mac.String(), "interface": *ifaceName, "start": start.UTC(), "end": time.Now().UTC(), "packets_received": packets, "rejected_or_unmatched": rejected, "flow_limit_dropped_packets": overflow, "kernel_drops": drops, "byte_semantics": "observed IP-layer bytes; retransmissions included, offloads can affect packet counts; not application bytes", "domain_correlation": "unavailable", "connection_lifetime": "unavailable; tuples can be reused", "phase_time_semantics": "observer processing time, not kernel packet arrival; queued packets can cross a phase boundary", "phases": ps.items, "phase_finished": ps.finished, "phase_clock_discontinuity": ps.clockDiscontinuity, "flows": list})
+	var meanLatency any
+	if latencyCount > 0 {
+		meanLatency = float64(latencySum.Nanoseconds()) / float64(latencyCount) / 1e6
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"kernel_timestamps_enabled": timestampsEnabled, "timestamp_missing_packets": missingTimestamps, "timestamp_unassigned_packets": unassignedPackets, "timestamp_unassigned_ip_bytes": unassignedBytes, "negative_latency_packets": negativeLatency, "processing_latency_mean_ms": meanLatency, "processing_latency_max_ms": float64(latencyMax.Nanoseconds()) / 1e6, "processing_latency_samples": latencyCount, "clock_discontinuity": clockJump || ps.clockDiscontinuity, "phase_finish_queue_drained": false, "client_ip": ip.String(), "client_mac": mac.String(), "interface": *ifaceName, "start": start.UTC(), "end": time.Now().UTC(), "packets_received": packets, "rejected_or_unmatched": rejected, "flow_limit_dropped_packets": overflow, "kernel_drops": drops, "byte_semantics": "observed IP-layer bytes; retransmissions included, offloads can affect packet counts; not application bytes", "domain_correlation": "unavailable", "connection_lifetime": "unavailable; tuples can be reused", "phase_time_semantics": "kernel CLOCK_REALTIME timestamps compared with marker confirmation; missing timestamps unassigned; finish queue not drained", "phases": ps.items, "phase_finished": ps.finished, "phase_clock_discontinuity": ps.clockDiscontinuity, "flows": list})
 }
 func main() {
 	if err := run(); err != nil {
