@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,8 @@ type Config struct {
 	TLSCaptureClientMAC   string
 	TLSCapturePort        int
 	TLSRetentionDays      int
+	ManagementDNSOrigin   string
+	ManagementTLSOrigin   string
 	ConntrackAccounting   bool
 	PolicyFile            string
 	EnforceDomains        bool
@@ -60,6 +63,8 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&c.TLSCaptureClientMAC, "tls-capture-client-mac", "", "Ethernet source MAC for TLS capture")
 	fs.IntVar(&c.TLSCapturePort, "tls-capture-port", 443, "TCP destination port for TLS capture")
 	fs.IntVar(&c.TLSRetentionDays, "tls-retention-days", 7, "TLS metadata retention days (1-365)")
+	fs.StringVar(&c.ManagementDNSOrigin, "management-dns-origin", "", "read-only DNS instance loopback origin, e.g. http://127.0.0.1:18080")
+	fs.StringVar(&c.ManagementTLSOrigin, "management-tls-origin", "", "read-only TLS instance loopback origin, e.g. http://127.0.0.1:18081")
 	fs.BoolVar(&c.ConntrackAccounting, "conntrack-accounting", false, "opt-in Linux conntrack per-flow byte/packet accounting (temporarily changes a sysctl)")
 	fs.StringVar(&c.PolicyFile, "policy-file", "", "optional private JSON AP policy file")
 	fs.BoolVar(&c.EnforceDomains, "enforce-domains", false, "enforce domain policies by redirecting AP DNS to PiNet")
@@ -161,6 +166,20 @@ func Parse(args []string, output io.Writer) (Config, error) {
 			}
 		}
 		c.DomainFilterUpstreams = append([]string(nil), domainUpstreams...)
+	}
+	for _, origin := range []string{c.ManagementDNSOrigin, c.ManagementTLSOrigin} {
+		if origin == "" {
+			continue
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return Config{}, errors.New("management origin must be an HTTP loopback origin")
+		}
+		ip := net.ParseIP(u.Hostname())
+		p, err := strconv.Atoi(u.Port())
+		if ip == nil || !ip.IsLoopback() || err != nil || p < 1 || p > 65535 {
+			return Config{}, errors.New("management origin requires a literal loopback IP and valid port")
+		}
 	}
 	if c.TLSRetentionDays < 1 || c.TLSRetentionDays > 365 {
 		return Config{}, errors.New("TLS retention must be 1-365 days")

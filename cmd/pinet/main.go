@@ -22,6 +22,7 @@ import (
 	"pinet/internal/config"
 	"pinet/internal/dnsfilter"
 	"pinet/internal/firewall"
+	"pinet/internal/management"
 	"pinet/internal/policy"
 	"pinet/internal/storage"
 	"pinet/internal/telemetry"
@@ -189,9 +190,26 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		return stats
 	}
+	adapters := []management.Adapter{}
+	for _, spec := range []struct {
+		name, origin, probe string
+		paths               map[string]string
+	}{
+		{"system", cfg.ManagementDNSOrigin, "snapshot", map[string]string{"snapshot": "/api/system"}},
+		{"network", cfg.ManagementDNSOrigin, "interfaces", map[string]string{"interfaces": "/api/interfaces"}},
+		{"dns", cfg.ManagementDNSOrigin, "queries", map[string]string{"queries": "/api/dns/queries"}},
+		{"tls", cfg.ManagementTLSOrigin, "stats", map[string]string{"stats": "/api/tls/stats", "flows": "/api/tls/flows", "domains": "/api/tls/domains"}},
+	} {
+		a, err := management.NewLocalAdapter(spec.name, spec.origin, spec.probe, spec.paths)
+		if err != nil {
+			return fmt.Errorf("management %s adapter: %w", spec.name, err)
+		}
+		adapters = append(adapters, a)
+	}
+	adapters = append(adapters, management.NotImplemented("services"))
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(management.Wrap(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats), adapters)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,
