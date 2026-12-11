@@ -25,6 +25,9 @@ type TLSCapture struct {
 	Errors          atomic.Uint64
 	Emitted         atomic.Uint64
 	KernelDropped   atomic.Uint64
+	ActiveFlows     atomic.Uint64
+	PrefixBytes     atomic.Uint64
+	Running         atomic.Bool
 }
 
 func (c *TLSCapture) Run(ctx context.Context) error {
@@ -50,6 +53,8 @@ func (c *TLSCapture) Run(ctx context.Context) error {
 	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
 		return err
 	}
+	c.Running.Store(true)
+	defer c.Running.Store(false)
 	defer func() {
 		s, e := unix.GetsockoptTpacketStats(fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
 		if e == nil {
@@ -57,6 +62,17 @@ func (c *TLSCapture) Run(ctx context.Context) error {
 		}
 	}()
 	packet := make([]byte, 65535)
+	var sampled time.Time
+	sample := func(now time.Time) {
+		if now.Sub(sampled) < time.Second {
+			return
+		}
+		manager.Expire(now)
+		flows, bytes := manager.Snapshot()
+		c.ActiveFlows.Store(uint64(flows))
+		c.PrefixBytes.Store(uint64(bytes))
+		sampled = now
+	}
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -64,12 +80,13 @@ func (c *TLSCapture) Run(ctx context.Context) error {
 		n, _, e := unix.Recvfrom(fd, packet, 0)
 		if e != nil {
 			if e == unix.EAGAIN || e == unix.EWOULDBLOCK || e == unix.EINTR {
-				manager.Expire(time.Now())
+				sample(time.Now())
 				continue
 			}
 			return e
 		}
 		c.Received.Add(1)
+		sample(time.Now())
 		frame, ok := ParseTLSFrame(packet[:n], c.ClientIP, c.ClientMAC, c.DestinationPort)
 		if !ok {
 			c.Rejected.Add(1)

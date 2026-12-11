@@ -28,6 +28,23 @@ func TestFlowManagerBoundsAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestFlowSnapshotReportsLivePrefixCapacity(t *testing.T) {
+	m, _ := NewFlowManager(1, 128, time.Second)
+	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
+	now := time.Now()
+	if _, err := m.Observe(k, "", 100, true, false, false, []byte{22, 3, 3}, now); err != nil {
+		t.Fatal(err)
+	}
+	flows, bytes := m.Snapshot()
+	if flows != 1 || bytes < 6 {
+		t.Fatalf("flows=%d prefix_bytes=%d", flows, bytes)
+	}
+	m.Expire(now.Add(2 * time.Second))
+	flows, bytes = m.Snapshot()
+	if flows != 0 || bytes != 0 {
+		t.Fatalf("flows=%d prefix_bytes=%d", flows, bytes)
+	}
+}
 func TestFlowManagerDoesNotTrackOrphanACK(t *testing.T) {
 	m, _ := NewFlowManager(1, 128, time.Minute)
 	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}

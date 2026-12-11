@@ -147,6 +147,20 @@ func (m *FlowManager) Observe(key TCPFlowKey, mac string, seq uint32, syn, fin, 
 	return nil, nil
 }
 
+// Snapshot returns tracked entries and retained prefix-array capacity. It does
+// not include Go runtime overhead, temporary parsing allocations, or socket buffers.
+func (m *FlowManager) Snapshot() (flows, prefixBytes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, f := range m.flows {
+		if !f.terminal {
+			flows++
+		}
+		prefixBytes += cap(f.prefix.data) + cap(f.prefix.present)
+	}
+	return
+}
+
 // Expire deletes idle entries; it does not assert their content or return payload.
 func (m *FlowManager) Expire(now time.Time) int {
 	m.mu.Lock()
