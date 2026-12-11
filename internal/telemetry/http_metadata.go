@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -150,8 +151,11 @@ func ParseHTTPResponseMetadata(b []byte) (HTTPResponseMetadata, error) {
 	}
 	out.Status = r.StatusCode
 	// A zero implied by status or missing framing is not a declared header.
-	if len(r.Header.Values("Content-Length")) == 1 && r.ContentLength >= 0 {
-		n := r.ContentLength
+	if values := r.Header.Values("Content-Length"); len(values) == 1 {
+		n, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil || n < 0 {
+			return HTTPResponseMetadata{}, ErrHTTPHeaderInvalid
+		}
 		out.DeclaredContentLength = &n
 	}
 	for _, f := range []struct {
