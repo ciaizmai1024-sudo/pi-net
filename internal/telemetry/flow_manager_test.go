@@ -28,6 +28,22 @@ func TestFlowManagerBoundsAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestFlowManagerTupleReuseAndRetransmittedSYN(t *testing.T) {
+	m, _ := NewFlowManager(2, 128, time.Minute)
+	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
+	now := time.Now()
+	m.Observe(k, "02:00:00:00:00:01", 100, true, false, false, nil, now)
+	m.Observe(k, "02:00:00:00:00:01", 100, true, false, false, nil, now)
+	ev, err := m.Observe(k, "02:00:00:00:00:01", 101, false, true, false, nil, now)
+	if err != nil || ev == nil || ev.ParseStatus != "incomplete" || ev.PacketsObserved != 3 {
+		t.Fatalf("first: %+v %v", ev, err)
+	}
+	m.Observe(k, "02:00:00:00:00:01", 200, true, false, false, nil, now)
+	ev, err = m.Observe(k, "02:00:00:00:00:01", 201, false, true, false, nil, now)
+	if err != nil || ev == nil || ev.ParseStatus != "incomplete" || ev.PacketsObserved != 2 {
+		t.Fatalf("reuse: %+v %v", ev, err)
+	}
+}
 func TestFlowManagerNoFalseSuccessOnIncomplete(t *testing.T) {
 	m, _ := NewFlowManager(2, 128, time.Second)
 	k := TCPFlowKey{Source: netip.MustParseAddr("2001:db8::1"), Destination: netip.MustParseAddr("2001:db8::2"), SourcePort: 10, DestinationPort: 443, Interface: "v0"}

@@ -19,6 +19,7 @@ type TLSWriter struct {
 	Dropped     atomic.Uint64
 	Written     atomic.Uint64
 	WriteErrors atomic.Uint64
+	PruneErrors atomic.Uint64
 }
 
 func NewTLSWriter(store TLSBatchStore, capacity int, retention time.Duration) *TLSWriter {
@@ -43,6 +44,8 @@ func (w *TLSWriter) QueueLength() int { return len(w.queue) }
 func (w *TLSWriter) Run(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	prune := time.NewTicker(time.Hour)
+	defer prune.Stop()
 	batch := make([]TLSFlowEvent, 0, 64)
 	flush := func() {
 		if len(batch) == 0 {
@@ -67,6 +70,16 @@ func (w *TLSWriter) Run(ctx context.Context) {
 			}
 		case <-t.C:
 			flush()
+		case <-prune.C:
+			if s, ok := w.store.(interface {
+				PruneTLS(context.Context, time.Time) error
+			}); ok {
+				c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if s.PruneTLS(c, time.Now().Add(-w.retention)) != nil {
+					w.PruneErrors.Add(1)
+				}
+				cancel()
+			}
 		case <-ctx.Done():
 			for {
 				select {

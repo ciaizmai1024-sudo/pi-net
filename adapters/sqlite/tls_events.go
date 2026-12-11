@@ -43,6 +43,12 @@ func (s *Store) InsertTLSBatch(ctx context.Context, events []telemetry.TLSFlowEv
 	return tx.Commit()
 }
 
+// PruneTLS removes expired metadata even when there is no new capture traffic.
+func (s *Store) PruneTLS(ctx context.Context, before time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM tls_events WHERE observed_at < ?`, before.UnixNano())
+	return err
+}
+
 type TLSQuery struct {
 	Since, Until                            time.Time
 	ClientIP, ClientMAC, DestinationIP, SNI string

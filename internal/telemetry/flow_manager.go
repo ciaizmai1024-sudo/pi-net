@@ -40,6 +40,8 @@ type flowState struct {
 	mac            string
 	packets, bytes uint64
 	terminal       bool
+	synSeen        bool
+	synSequence    uint32
 }
 
 // FlowManager is a bounded, in-memory experimental parser. Its byte counts are
@@ -80,13 +82,22 @@ func (m *FlowManager) Observe(key TCPFlowKey, mac string, seq uint32, syn, fin, 
 		}
 	}
 	f := m.flows[key]
+	// A new initial sequence marks reuse of the five-tuple, even when the
+	// previous FIN/RST was missed. A retransmitted SYN keeps the same flow.
+	if f != nil && syn && ((f.synSeen && f.synSequence != seq) || (!f.synSeen && f.terminal)) {
+		delete(m.flows, key)
+		f = nil
+	}
 	if f == nil {
 		if len(m.flows) >= m.maxFlows {
 			return nil, errors.New("flow limit exceeded")
 		}
 		p, _ := NewTCPPrefix(m.perFlow)
-		f = &flowState{prefix: p, start: now, mac: mac}
+		f = &flowState{prefix: p, start: now, mac: mac, synSeen: syn, synSequence: seq}
 		m.flows[key] = f
+	}
+	if syn && !f.synSeen {
+		f.synSeen, f.synSequence = true, seq
 	}
 	f.last = now
 	f.packets++
