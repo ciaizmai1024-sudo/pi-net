@@ -40,6 +40,33 @@ func TestFlowManagerDoesNotTrackOrphanACK(t *testing.T) {
 		t.Fatalf("phantom occupied capacity: %v", err)
 	}
 }
+func TestTrailingPacketsAfterFINAndRST(t *testing.T) {
+	for _, rst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "FIN", true: "RST"}[rst], func(t *testing.T) {
+			m, _ := NewFlowManager(1, 128, time.Minute)
+			k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
+			now := time.Now()
+			m.Observe(k, "", 100, true, false, false, nil, now)
+			ev, err := m.Observe(k, "", 101, false, !rst, rst, nil, now)
+			if err != nil || ev == nil || ev.ParseStatus != "incomplete" {
+				t.Fatalf("terminal: %+v %v", ev, err)
+			}
+			// Terminal flows are removed on the next terminal signal; afterwards
+			// orphan ACKs must never recreate an entry.
+			m.Observe(k, "", 101, false, !rst, rst, nil, now)
+			for i := 0; i < 10000; i++ {
+				if _, err = m.Observe(k, "", 101, false, false, false, nil, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other := k
+			other.SourcePort++
+			if _, err = m.Observe(other, "", 50, true, false, false, nil, now); err != nil {
+				t.Fatalf("orphan ACK occupied flow capacity: %v", err)
+			}
+		})
+	}
+}
 func TestFlowManagerTupleReuseAndRetransmittedSYN(t *testing.T) {
 	m, _ := NewFlowManager(2, 128, time.Minute)
 	k := TCPFlowKey{Source: netip.MustParseAddr("192.0.2.1"), Destination: netip.MustParseAddr("192.0.2.2"), SourcePort: 1234, DestinationPort: 443, Interface: "veth0"}
