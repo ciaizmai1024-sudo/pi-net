@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -55,14 +58,75 @@ type HTTPCapture struct {
 	OutOfOrder         atomic.Uint64
 	Aggregated         atomic.Uint64
 	KernelDropped      atomic.Uint64
-	ActiveFlows        atomic.Uint64
-	BufferedBytes      atomic.Uint64
-	Running            atomic.Bool
-	DropAvailable      atomic.Bool
-	StartedUnixNano    atomic.Int64
+	// Interface-level counters come from sysfs and are a different measure
+	// than the AF_PACKET socket statistics counter: they count the interface,
+	// not this socket's receive buffer. Both are reported, never mixed.
+	IfRxPackets      atomic.Uint64
+	IfrxDropped      atomic.Uint64
+	IfRxMissed       atomic.Uint64
+	IfRxErrors       atomic.Uint64
+	IfStatisticsSeen atomic.Bool
+	ActiveFlows      atomic.Uint64
+	BufferedBytes    atomic.Uint64
+	Running          atomic.Bool
+	DropAvailable    atomic.Bool
+	ifBaseline       ifStatistics
+	StartedUnixNano  atomic.Int64
 	// internal, set by Run
 	streams map[telemetry.TCPFlowKey]*httpAuditFlow
 	manager *telemetry.TCPDuplexManager
+}
+
+type ifStatistics struct {
+	packets, dropped, missed, errors uint64
+}
+
+func (c *HTTPCapture) readInterfaceStatistics() (ifStatistics, error) {
+	var out ifStatistics
+	base := "/sys/class/net/" + c.Interface + "/statistics/"
+	fields := []struct {
+		file string
+		dst  *uint64
+	}{
+		{"rx_packets", &out.packets}, {"rx_dropped", &out.dropped},
+		{"rx_missed_errors", &out.missed}, {"rx_errors", &out.errors},
+	}
+	for _, f := range fields {
+		raw, err := os.ReadFile(base + f.file)
+		if err != nil {
+			return out, err
+		}
+		v, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+		if err != nil {
+			return out, err
+		}
+		*f.dst = v
+	}
+	return out, nil
+}
+
+// reportInterfaceStatistics keeps the raw sysfs values and the delta since the
+// capture started. Deltas are what belongs in a collector report.
+func (c *HTTPCapture) reportInterfaceStatistics() {
+	cur, err := c.readInterfaceStatistics()
+	if err != nil {
+		c.IfStatisticsSeen.Store(false)
+		return
+	}
+	c.IfStatisticsSeen.Store(true)
+	c.IfRxPackets.Store(cur.packets)
+	c.IfrxDropped.Store(cur.dropped)
+	c.IfRxMissed.Store(cur.missed)
+	c.IfRxErrors.Store(cur.errors)
+}
+
+// InterfaceStatisticsSinceStart returns interface deltas since capture start.
+func (c *HTTPCapture) InterfaceStatisticsSinceStart() (packets, dropped, missed, errors uint64, available bool) {
+	if !c.IfStatisticsSeen.Load() || c.ifBaseline == (ifStatistics{}) {
+		return 0, 0, 0, 0, false
+	}
+	return c.IfRxPackets.Load() - c.ifBaseline.packets, c.IfrxDropped.Load() - c.ifBaseline.dropped,
+		c.IfRxMissed.Load() - c.ifBaseline.missed, c.IfRxErrors.Load() - c.ifBaseline.errors, true
 }
 
 type httpAuditFlow struct {
@@ -160,6 +224,9 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1}); err != nil {
 		return err
 	}
+	if base, err := c.readInterfaceStatistics(); err == nil {
+		c.ifBaseline = base
+	}
 	c.StartedUnixNano.Store(time.Now().UnixNano())
 	c.Running.Store(true)
 	defer c.Running.Store(false)
@@ -191,6 +258,7 @@ func (c *HTTPCapture) Run(ctx context.Context) error {
 			closeFlow(k)
 		}
 		readDrops()
+		c.reportInterfaceStatistics()
 		st := manager.Stats()
 		c.Retransmissions.Store(st.Retransmissions)
 		c.DupRetransmissions.Store(st.DuplicateRetransmissions)

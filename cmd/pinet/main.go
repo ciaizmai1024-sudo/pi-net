@@ -265,6 +265,13 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 				stats["packet_dropped"] = httpCapture.KernelDropped.Load()
 				stats["packet_dropped_available"] = true
 			}
+			if packets, dropped, missed, errs, ok := httpCapture.InterfaceStatisticsSinceStart(); ok {
+				stats["interface_rx_packets_since_start"] = packets
+				stats["interface_rx_dropped_since_start"] = dropped
+				stats["interface_rx_missed_errors_since_start"] = missed
+				stats["interface_rx_errors_since_start"] = errs
+				stats["interface_statistics_available"] = true
+			}
 			stats["received_packets"] = httpCapture.Receive.Load()
 			stats["rejected_frames"] = httpCapture.Rejected.Load()
 			stats["non_http_packets"] = httpCapture.NonHTTP.Load()

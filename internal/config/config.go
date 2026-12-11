@@ -239,6 +239,11 @@ func Parse(args []string, output io.Writer) (Config, error) {
 		if !validInterfaceName(c.HTTPCaptureInterface) || err != nil || len(mac) != 6 || (v4 == nil && v6 == nil) || (v4 != nil && v4.To4() == nil && c.HTTPCaptureClientIP != "") || (v6 != nil && v6.To4() != nil && c.HTTPCaptureClientIPv6 != "") || !ok || c.HTTPCaptureMaxFlows < 1 || c.HTTPCaptureMaxFlows > 2048 || c.HTTPCaptureWindowBytes < 1 || c.HTTPCaptureWindowBytes > 65535 || c.HTTPCaptureHistoryBytes < 0 || c.HTTPCaptureHistoryBytes > 65535 || c.HTTPCaptureMaxBufferBytes < 0 || c.HTTPCaptureIdleSeconds < 1 || c.HTTPCaptureIdleSeconds > 3600 || c.HTTPCaptureQueueCapacity < 1 || c.HTTPCaptureQueueCapacity > 8192 || c.HTTPCaptureBatchSize < 1 || c.HTTPCaptureBatchSize > 512 || c.HTTPCaptureSocketBuffer < 0 || c.HTTPCaptureSocketBuffer > 64<<20 || c.HTTPAuditKeyFile == "" {
 			return Config{}, errors.New("HTTP capture requires a valid interface, client MAC, one explicit IPv4 or IPv6 client, 1-8 ports, bounded buffer settings and an HMAC key file")
 		}
+		// Worst case TCP buffering must stay inside the declared budget;
+		// otherwise the collector refuses to start with an opaque error.
+		if worst := int64(c.HTTPCaptureMaxFlows) * 2 * int64(c.HTTPCaptureWindowBytes*2+c.HTTPCaptureHistoryBytes); c.HTTPCaptureMaxBufferBytes > 0 && worst > int64(c.HTTPCaptureMaxBufferBytes) {
+			return Config{}, fmt.Errorf("HTTP capture buffer budget too small: %d flows x 2 directions x (%d window + %d history) = %d bytes exceeds -http-capture-max-buffer-bytes %d", c.HTTPCaptureMaxFlows, c.HTTPCaptureWindowBytes, c.HTTPCaptureHistoryBytes, worst, c.HTTPCaptureMaxBufferBytes)
+		}
 	} else if c.HTTPCaptureClientIP != "" || c.HTTPCaptureClientIPv6 != "" || c.HTTPCaptureClientMAC != "" || c.HTTPAuditKeyFile != "" {
 		return Config{}, errors.New("HTTP capture client and key require an explicit capture interface")
 	}

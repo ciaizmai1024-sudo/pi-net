@@ -2,6 +2,7 @@ package config
 
 import (
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +86,19 @@ func TestParseRejectsInvalid(t *testing.T) {
 		if _, err := Parse(args, io.Discard); err == nil {
 			t.Errorf("accepted %v", args)
 		}
+	}
+}
+
+func TestHTTPCaptureBufferBudgetRejected(t *testing.T) {
+	base := []string{"-db", "x.db", "-http-capture-interface", "wlan0", "-http-capture-client-ip", "10.0.0.2",
+		"-http-capture-client-mac", "02:00:00:00:00:02", "-http-capture-ports", "80", "-http-audit-key-file", "k"}
+	_, err := Parse(append(base, "-http-capture-max-flows", "512", "-http-capture-window-bytes", "16384",
+		"-http-capture-history-bytes", "4096", "-http-capture-max-buffer-bytes", "8388608"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "buffer budget too small") {
+		t.Fatalf("budget error missing: %v", err)
+	}
+	if _, err = Parse(append(base, "-http-capture-max-flows", "256", "-http-capture-window-bytes", "16384",
+		"-http-capture-history-bytes", "4096", "-http-capture-max-buffer-bytes", "20971520"), io.Discard); err != nil {
+		t.Fatalf("valid budget rejected: %v", err)
 	}
 }

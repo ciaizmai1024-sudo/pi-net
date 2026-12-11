@@ -2,11 +2,17 @@ package telemetry
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
 var ErrTCPFlowLimit = errors.New("TCP flow limit reached")
 var ErrTCPHandshake = errors.New("TCP handshake not observed or inconsistent")
+
+// ErrTCPBufferBudget means the configured flow count, reassembly window and
+// consumed-byte history cannot fit inside the configured total buffer budget.
+// It is a startup configuration error, not a runtime observation.
+var ErrTCPBufferBudget = errors.New("configured flow limit x (window + history) exceeds the TCP buffer budget")
 
 // ErrTCPTrailingAck is an ACK/empty segment for a flow that is already closed
 // or was never tracked. It carries no stream data, so it is not evidence of a
@@ -38,8 +44,11 @@ type TCPDuplexManager struct {
 }
 
 func NewTCPDuplexManager(maxFlows, window, history, maxBufferBytes int, idle time.Duration) (*TCPDuplexManager, error) {
-	if maxFlows < 1 || maxFlows > 2048 || window < 1 || window > 65535 || history < 0 || history > 65535 || idle <= 0 || maxBufferBytes < 0 || int64(maxFlows)*2*int64(window*2+history) > int64(maxBufferBytes) {
+	if maxFlows < 1 || maxFlows > 2048 || window < 1 || window > 65535 || history < 0 || history > 65535 || idle <= 0 || maxBufferBytes < 0 {
 		return nil, ErrTCPWindow
+	}
+	if worst := int64(maxFlows) * 2 * int64(window*2+history); maxBufferBytes > 0 && worst > int64(maxBufferBytes) {
+		return nil, fmt.Errorf("%w: %d flows x 2 directions x (%d window + %d history) = %d bytes > %d budget", ErrTCPBufferBudget, maxFlows, window, history, worst, maxBufferBytes)
 	}
 	return &TCPDuplexManager{flows: make(map[TCPFlowKey]*duplexFlow), maxFlows: maxFlows, window: window, history: history, idle: idle}, nil
 }

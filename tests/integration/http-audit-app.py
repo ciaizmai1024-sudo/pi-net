@@ -169,6 +169,46 @@ def drive(ip, port, mode):
             results.append(("mid-after",) + req(c, "GET", "/mid-after", "midstream.test"))
             c.close()
 
+    if mode == "bench":
+        duration = float(os.environ.get("BENCH_SECONDS", "120"))
+        pace = float(os.environ.get("BENCH_PACE_SECONDS", "0.5"))
+        concurrency = int(os.environ.get("BENCH_CONCURRENCY", "10"))
+        deadline = time.monotonic() + duration
+        stop = threading.Event()
+        counts = [0] * concurrency
+        errors = [[] for _ in range(concurrency)]
+
+        def worker(idx):
+            c = http.client.HTTPConnection(ip, int(port), timeout=20)
+            n = 0
+            try:
+                while not stop.is_set() and time.monotonic() < deadline:
+                    req(c, "GET", "/bench%d-%d?token=SECRET-BENCH" % (idx, n), "bench.test")
+                    n += 1
+                    counts[idx] = n
+                    if n % 25 == 0:
+                        c.close()
+                        c = http.client.HTTPConnection(ip, int(port), timeout=20)
+                    time.sleep(pace)
+            except Exception as e:
+                errors[idx].append(type(e).__name__)
+                c.close()
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(concurrency)]
+        for t in threads:
+            t.start()
+        while any(t.is_alive() for t in threads):
+            time.sleep(1)
+        stop.set()
+        for t in threads:
+            t.join()
+        results.append(("bench_concurrency", concurrency, "requests", sum(counts), "errors", [e for x in errors for e in x][:5]))
+
+    if mode == "cdn":
+        c = http.client.HTTPConnection(ip, int(port), timeout=120)
+        results.append(("cdn_full",) + req(c, "GET", "/music-file?signature=SECRET-CDN", "iot102.music.126.net", {"Range": "bytes=0-"}))
+        c.close()
+
     if mode == "burst":
         # 20 simultaneous keep-alive connections, held open so the collector's
         # flow table must exceed its configured limit.
