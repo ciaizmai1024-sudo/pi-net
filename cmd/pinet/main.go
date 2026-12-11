@@ -209,7 +209,7 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	adapters = append(adapters, management.NotImplemented("services"))
 	server := &http.Server{
 		Handler: api.RestrictCIDRs(
-			api.NewRateLimiter(120, time.Minute, 4096).Middleware(management.Wrap(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats), adapters)),
+			api.NewRateLimiter(120, time.Minute, 4096).Middleware(management.Wrap(api.WithHTTPAudit(api.WithTLSAudit(api.NewHandlerWithPolicyEnforcer(linux.SystemProvider{}, linux.InterfaceProvider{}, apClients, activeConnections, dnsCapture, metricStore, policyManager, cfg.EnforceDomains, macEnforcer, logger), store, tlsStats), store), adapters)),
 			cfg.AllowedCIDRs,
 		),
 		ReadHeaderTimeout: 5 * time.Second,

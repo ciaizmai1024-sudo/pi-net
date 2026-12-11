@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 type Store struct{ db *sql.DB }
 
@@ -112,6 +112,19 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		if _, err = tx.ExecContext(ctx, `PRAGMA user_version = 3`); err != nil {
 			return fmt.Errorf("set schema version 3: %w", err)
+		}
+	}
+	if version < 4 {
+		for _, q := range []string{
+			`CREATE TABLE IF NOT EXISTS http_events (id TEXT PRIMARY KEY NOT NULL, observed_at INTEGER NOT NULL, client_ip TEXT NOT NULL, host TEXT NOT NULL, method TEXT NOT NULL, status INTEGER, path_class TEXT NOT NULL, has_range INTEGER NOT NULL, payload TEXT NOT NULL)`,
+			`CREATE INDEX IF NOT EXISTS http_events_time ON http_events(observed_at)`,
+			`CREATE INDEX IF NOT EXISTS http_events_host ON http_events(host, observed_at)`,
+			`CREATE INDEX IF NOT EXISTS http_events_client ON http_events(client_ip, observed_at)`,
+			`PRAGMA user_version = 4`,
+		} {
+			if _, err = tx.ExecContext(ctx, q); err != nil {
+				return fmt.Errorf("migration 4: %w", err)
+			}
 		}
 	}
 	if err = tx.Commit(); err != nil {

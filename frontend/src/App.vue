@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import TLSAudit from './TLSAudit.vue'
+import HTTPAudit from './HTTPAudit.vue'
 
 type Dashboard = {
   status: 'not_ready' | 'ready'
@@ -237,6 +238,7 @@ onUnmounted(() => { controller?.abort(); events?.close(); if (poller) clearInter
       <div v-else class="table-wrap connection-table"><table><thead><tr><th>时间</th><th>客户端 IP</th><th>域名</th><th>类型</th><th>DNS 服务器</th><th>响应</th><th>耗时</th><th>答案数</th></tr></thead><tbody><tr v-for="(query,index) in [...dnsQueries].reverse()" :key="`${query.timestamp}-${index}`"><td>{{ new Date(query.timestamp).toLocaleTimeString() }}</td><td>{{ query.client_ip }}</td><td><code>{{ query.domain }}</code><button v-if="query.domain" class="inline-action" @click="addObservedDomain(query.domain)" :disabled="!policyPreview?.editable">加入{{ domainListName() }}</button></td><td>{{ query.type }}</td><td>{{ query.resolver_ip }}</td><td>{{ query.response_code || '等待响应' }}</td><td>{{ query.latency_ms === undefined ? '—' : `${query.latency_ms.toFixed(1)} ms` }}</td><td>{{ query.answer_count ?? '—' }}</td></tr></tbody></table></div>
     </section>
     <TLSAudit />
+    <HTTPAudit />
     <section v-if="dashboard?.capabilities.connections === 'available'" class="panel connections-panel">
       <div class="panel-title"><div><h2>AP 客户端连接（只读）</h2><p>来自内核 conntrack；仅按当前在线客户端 IPv4/IPv6 地址匹配原始源地址。需显式启用 -conntrack-accounting 才有逐连接 IP 层字节/包计数（含头部及重传，不等同文件有效载荷）；域名是同客户端 DNS A/AAAA 短时推断，不是 SNI/应用层实测。</p></div><span class="client-count">{{ connections.length }} 条</span></div>
       <p v-if="connectionInventoryError" class="footnote">conntrack 当前不可用（权限或内核支持）。</p>

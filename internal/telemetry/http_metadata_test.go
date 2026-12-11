@@ -71,6 +71,17 @@ func TestHTTPMetadataReassembledOutOfOrder(t *testing.T) {
 		t.Fatal("conflicting overlap accepted")
 	}
 }
+func TestHTTPPathClassIsOnlyAnExtensionHint(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	m, err := ParseHTTPRequestMetadata([]byte("GET /private/song.mp3?token=secret HTTP/1.1\r\nHost: media.example\r\n\r\n"), key)
+	if err != nil || m.PathClass != "audio_extension" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	raw, _ := json.Marshal(m)
+	if strings.Contains(string(raw), "private") || strings.Contains(string(raw), "secret") {
+		t.Fatal("path exposed")
+	}
+}
 func TestHTTPResponseDoesNotInventContentLength(t *testing.T) {
 	m, err := ParseHTTPResponseMetadata([]byte("HTTP/1.1 204 No Content\r\nDate: Wed, 01 Jan 2020 00:00:00 GMT\r\n\r\n"))
 	if err != nil || m.DeclaredContentLength != nil {

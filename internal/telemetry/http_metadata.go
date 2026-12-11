@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
+	"strings"
 )
 
 const MaxHTTPHeaderBytes = 16 << 10
@@ -23,6 +25,7 @@ type HTTPRequestMetadata struct {
 	Method          string `json:"method"`
 	Host            string `json:"host"`
 	TargetHMAC      string `json:"target_hmac"`
+	PathClass       string `json:"path_class"`
 	Range           string `json:"range,omitempty"`
 	IfRange         string `json:"if_range,omitempty"`
 	IfNoneMatch     string `json:"if_none_match,omitempty"`
@@ -100,6 +103,17 @@ func ParseHTTPRequestMetadata(b, key []byte) (HTTPRequestMetadata, error) {
 	}
 	out.Method = r.Method
 	out.Host = r.Host
+	// Suffix classification is only a hint, not proof of resource type.
+	switch path.Ext(strings.ToLower(r.URL.Path)) {
+	case ".mp3", ".aac", ".m4a", ".flac", ".ogg":
+		out.PathClass = "audio_extension"
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+		out.PathClass = "image_extension"
+	case ".mp4", ".m3u8", ".ts", ".webm":
+		out.PathClass = "video_extension"
+	default:
+		out.PathClass = "unknown"
+	}
 	// Explicit framing prevents ambiguous host/target concatenations. Exact raw
 	// target includes signed query parameters but only the HMAC is retained.
 	mac := hmac.New(sha256.New, key)
