@@ -49,12 +49,12 @@ func run() error {
 	ifaceName := fs.String("interface", "", "one observation interface (required)")
 	ipStr := fs.String("client-ip", "", "single client IP (required)")
 	macStr := fs.String("client-mac", "", "client Ethernet MAC (required)")
-	duration := fs.Duration("duration", time.Minute, "capture duration (1s to 1h)")
+	duration := fs.Duration("duration", time.Minute, "capture duration (1s to 30m)")
 	limit := fs.Int("max-flows", 4096, "maximum distinct observed tuples (1-16384)")
 	if e := fs.Parse(os.Args[1:]); e != nil {
 		return e
 	}
-	if fs.NArg() != 0 || *ifaceName == "" || *duration < time.Second || *duration > time.Hour || *limit < 1 || *limit > 16384 {
+	if fs.NArg() != 0 || *ifaceName == "" || *duration < time.Second || *duration > 30*time.Minute || *limit < 1 || *limit > 16384 {
 		return fmt.Errorf("explicit interface/client and bounded duration/flow limit required")
 	}
 	ip, e := netip.ParseAddr(*ipStr)
