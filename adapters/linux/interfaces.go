@@ -22,10 +22,6 @@ func (p InterfaceProvider) Interfaces(ctx context.Context) ([]network.Interface,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	classNet := p.SysClassNet
-	if classNet == "" {
-		classNet = "/sys/class/net"
-	}
 	procNetDev := p.ProcNetDev
 	if procNetDev == "" {
 		procNetDev = "/proc/net/dev"
@@ -34,18 +30,31 @@ func (p InterfaceProvider) Interfaces(ctx context.Context) ([]network.Interface,
 	if err != nil {
 		return nil, fmt.Errorf("read network counters: %w", err)
 	}
-	entries, err := os.ReadDir(classNet)
+	// net.Interfaces uses the current network namespace rather than sysfs,
+	// which may belong to the host when only the network namespace is isolated.
+	var interfaces []net.Interface
+	if p.SysClassNet == "" {
+		interfaces, err = net.Interfaces()
+	} else {
+		var entries []os.DirEntry
+		entries, err = os.ReadDir(p.SysClassNet)
+		if err == nil {
+			for _, entry := range entries {
+				iface, e := net.InterfaceByName(entry.Name())
+				if e != nil {
+					return nil, fmt.Errorf("read interface %q: %w", entry.Name(), e)
+				}
+				interfaces = append(interfaces, *iface)
+			}
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read interfaces: %w", err)
 	}
-	result := make([]network.Interface, 0, len(entries))
-	for _, entry := range entries {
+	result := make([]network.Interface, 0, len(interfaces))
+	for _, iface := range interfaces {
 		if err := ctx.Err(); err != nil {
 			return nil, err
-		}
-		iface, err := net.InterfaceByName(entry.Name())
-		if err != nil {
-			return nil, fmt.Errorf("read interface %q: %w", entry.Name(), err)
 		}
 		addresses, err := iface.Addrs()
 		if err != nil {
@@ -56,7 +65,11 @@ func (p InterfaceProvider) Interfaces(ctx context.Context) ([]network.Interface,
 		for _, address := range addresses {
 			item.Addresses = append(item.Addresses, address.String())
 		}
-		item.RxBytes, item.TxBytes = stats[iface.Name][0], stats[iface.Name][1]
+		counters, ok := stats[iface.Name]
+		if !ok {
+			return nil, fmt.Errorf("counters unavailable for interface %q", iface.Name)
+		}
+		item.RxBytes, item.TxBytes = counters[0], counters[1]
 		result = append(result, item)
 	}
 	return result, nil

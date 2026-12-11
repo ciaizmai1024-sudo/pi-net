@@ -1,10 +1,36 @@
 package linux
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestInterfaceProviderUsesNetworkNamespace(t *testing.T) {
+	p := InterfaceProvider{}
+	ifaces, err := p.Interfaces(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range ifaces {
+		if iface.Loopback && iface.Name == "lo" {
+			return
+		}
+	}
+	t.Fatal("loopback interface not found")
+}
+
+func TestInterfaceProviderRejectsMissingCounters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dev")
+	if err := os.WriteFile(path, []byte("header\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (InterfaceProvider{ProcNetDev: path}).Interfaces(context.Background())
+	if err == nil {
+		t.Fatal("missing counters reported as zero")
+	}
+}
 
 func TestReadCounters(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dev")
