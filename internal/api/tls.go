@@ -32,6 +32,31 @@ func WithTLSAudit(next http.Handler, store *sqlite.Store, stats func() map[strin
 			http.Error(w, "TLS storage unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		if r.URL.Path == "/api/tls/domains" {
+			v := r.URL.Query()
+			window := v.Get("range")
+			if window == "" {
+				window = "24h"
+			}
+			durations := map[string]time.Duration{"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
+			duration, ok := durations[window]
+			order := v.Get("sort")
+			if order == "" {
+				order = "count"
+			}
+			if !ok || (order != "count" && order != "recent" && order != "domain") || len(v.Get("search")) > 253 {
+				http.Error(w, "invalid domain query", http.StatusBadRequest)
+				return
+			}
+			end := time.Now().UTC()
+			result, err := store.TLSDomains(r.Context(), end.Add(-duration), end, v.Get("search"), order)
+			if err != nil {
+				http.Error(w, "database error", http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(result)
+			return
+		}
 		if r.URL.Path == "/api/tls/stats" {
 			result := stats()
 			if r.URL.Query().Has("start_time") || r.URL.Query().Has("end_time") {
@@ -145,5 +170,6 @@ func WithTLSAudit(next http.Handler, store *sqlite.Store, stats func() map[strin
 	mux.HandleFunc("GET /api/tls/flows", handler)
 	mux.HandleFunc("GET /api/tls/flows/{id}", handler)
 	mux.HandleFunc("GET /api/tls/stats", handler)
+	mux.HandleFunc("GET /api/tls/domains", handler)
 	return mux
 }
