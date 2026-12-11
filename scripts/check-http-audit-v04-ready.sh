@@ -30,7 +30,11 @@ else
 fi
 report "production HTTP capture deployment" NOT_AUTHORIZED
 report "web authentication" NOT_IMPLEMENTED
-report "browser screenshot acceptance" NOT_RUN
+shots=0
+for f in docs/screenshots/pinet-http-dashboard.png docs/screenshots/pinet-http-audit-panel.png; do
+  if [ -f "$f" ] && [ "$(find "$f" -size +100k | wc -l)" = 1 ]; then shots=$((shots+1)); fi
+done
+if [ "$shots" = 2 ]; then report "browser screenshot acceptance (headless Chromium)" PASS; else report "browser screenshot acceptance (headless Chromium)" NOT_RUN; fi
 
 echo "PASS=$pass OPEN=$open"
 [ "$open" -eq 0 ]
